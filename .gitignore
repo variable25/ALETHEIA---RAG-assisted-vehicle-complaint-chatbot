@@ -34,11 +34,6 @@ models/
 *.safetensors
 *.bin
 
-# Claude Code local files (agent definitions in .claude/agents ARE tracked)
-.claude/worktrees/
-.claude/settings.local.json
-CLAUDE.local.md
-
 # Editors and OS
 .vscode/
 .idea/
