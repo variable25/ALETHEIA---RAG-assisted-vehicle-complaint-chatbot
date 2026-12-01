@@ -1,0 +1,675 @@
+openapi: 3.1.0
+info:
+  title: Aletheia API
+  version: 1.0.0-draft
+  summary: Grounded question answering over NHTSA recalls and complaints.
+  description: |
+    Phase 3 contract (draft for review, 2026-12-01). Owner: lead. Changes only via the lead.
+    Traces to SRS v0.2 §6.2. The browser never calls this API directly: Next.js route handlers
+    under `/api/*` forward requests, add `X-Request-ID`, and pass cookies through (C-04, FR-OBS-03).
+
+    Conventions
+    - All bodies are JSON except `POST /v1/chat`, which answers with `text/event-stream` (SSE).
+    - Errors always use the `Error` schema (one shape everywhere).
+    - Times are ISO 8601 UTC. IDs: records use `recall:<campaign>` / `complaint:<odi>`; everything else UUID.
+    - Language codes: `en`, `de`.
+servers:
+  - url: http://localhost:8000
+    description: Local (Docker Compose)
+tags:
+  - name: chat
+  - name: records
+  - name: feedback
+  - name: admin
+  - name: ops
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: aletheia_sid
+      description: Anonymous random session ID (HTTP-only, Secure, SameSite=Lax). Created on first request (NFR-PRIV-01).
+    adminCookie:
+      type: apiKey
+      in: cookie
+      name: aletheia_admin
+      description: Signed admin session, expires after 8 hours (FR-ADM-01).
+
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      schema: { type: string }
+      description: Set by the Next.js server; echoed in logs and traces (FR-OBS-03).
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Too many requests (NFR-AVL-04)
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds until the next request is allowed }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [validation_error, rate_limited, spend_cap_reached, not_found, unauthorized, forbidden,
+                     conflict, run_in_progress, embeddings_incomplete, llm_timeout, llm_unavailable,
+                     service_unavailable, internal_error]
+            message: { type: string, description: "Non-technical, user-facing text" }
+            trace_id: { type: string }
+            retry_after: { type: integer, description: "Seconds, for rate_limited" }
+            details: { type: object, additionalProperties: true }
+
+    Language:
+      type: string
+      enum: [en, de]
+
+    Filters:
+      type: object
+      description: All optional. Applied as hard constraints inside both searches (FR-RET-01).
+      properties:
+        make: { type: string, examples: [FORD] }
+        model: { type: string, examples: [F-150] }
+        year_from: { type: integer, minimum: 2019, maximum: 2025 }
+        year_to: { type: integer, minimum: 2019, maximum: 2025 }
+        components:
+          type: array
+          items: { type: string }
+          examples: [[Brakes]]
+
+    ChatRequest:
+      type: object
+      required: [question]
+      properties:
+        conversation_id: { type: string, format: uuid, description: Omit to start a new conversation }
+        question: { type: string, minLength: 1, maxLength: 1000 }
+        filters: { $ref: '#/components/schemas/Filters' }
+        ui_language: { $ref: '#/components/schemas/Language' }
+
+    AnswerType:
+      type: string
+      enum: [answer, refusal, small_talk, error]
+
+    Citation:
+      type: object
+      required: [n, record_id, chunk_id, offsets]
+      properties:
+        n: { type: integer, minimum: 1 }
+        record_id: { type: string, examples: ['recall:23V456000'] }
+        chunk_id: { type: string, format: uuid }
+        offsets:
+          type: array
+          items: { type: integer }
+          minItems: 2
+          maxItems: 2
+
+    SourceCard:
+      type: object
+      required: [n, record_id, type, source_id, title, vehicle_summary, components, excerpt, offsets]
+      properties:
+        n: { type: integer, description: Citation number; absent order for also_retrieved }
+        record_id: { type: string }
+        type: { type: string, enum: [recall, complaint] }
+        source_id: { type: string }
+        title: { type: string }
+        vehicle_summary: { type: string, examples: ['Tesla Model 3 · 2022'] }
+        components: { type: array, items: { type: string } }
+        date: { type: string, format: date }
+        excerpt: { type: string, description: 2-line excerpt of the cited passage }
+        offsets: { type: array, items: { type: integer }, minItems: 2, maxItems: 2 }
+        score: { type: number }
+
+    # ----- SSE event payloads (POST /v1/chat) -----
+    MetaEvent:
+      type: object
+      description: "event: meta — sent first"
+      required: [message_id, conversation_id, trace_id, answer_language]
+      properties:
+        message_id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        trace_id: { type: string }
+        answer_language: { $ref: '#/components/schemas/Language' }
+        rewritten_question: { type: [string, 'null'], description: Shown on hover (FR-RET-05) }
+        filters: { $ref: '#/components/schemas/Filters' }
+    TokenEvent:
+      type: object
+      description: "event: token — repeated while streaming"
+      required: [text]
+      properties:
+        text: { type: string }
+    SourcesEvent:
+      type: object
+      description: "event: sources — after the last token; empty lists for refusals"
+      required: [cited, also_retrieved]
+      properties:
+        cited: { type: array, items: { $ref: '#/components/schemas/SourceCard' } }
+        also_retrieved: { type: array, items: { $ref: '#/components/schemas/SourceCard' } }
+        no_sources:
+          type: object
+          description: Present for refusals (UC-05, panel "No supporting sources found")
+          properties:
+            records_searched: { type: integer }
+            best_score: { type: number }
+            threshold: { type: number }
+            llm_called: { type: boolean }
+            nearest: { type: array, items: { $ref: '#/components/schemas/SourceCard' } }
+            suggestions: { type: array, items: { type: string }, maxItems: 2 }
+    DoneEvent:
+      type: object
+      description: "event: done — last event on success"
+      required: [answer_type, flags]
+      properties:
+        answer_type: { $ref: '#/components/schemas/AnswerType' }
+        citations: { type: array, items: { $ref: '#/components/schemas/Citation' } }
+        flags:
+          type: array
+          items: { type: string, enum: [rerank_fallback, invalid_citation, regenerated, sentence_removed, cancelled] }
+        usage:
+          type: object
+          properties:
+            input_tokens: { type: integer }
+            output_tokens: { type: integer }
+            cost_eur: { type: number }
+    ErrorEvent:
+      type: object
+      description: "event: error — replaces done; no partial answer is kept"
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [llm_timeout, llm_unavailable, no_matching_records, spend_cap_reached, internal_error] }
+        message: { type: string }
+        trace_id: { type: string }
+
+    ConversationSummary:
+      type: object
+      required: [id, title, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, maxLength: 60 }
+        updated_at: { type: string, format: date-time }
+    Message:
+      type: object
+      required: [id, role, text, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [user, assistant] }
+        text: { type: string }
+        answer_type: { $ref: '#/components/schemas/AnswerType' }
+        language: { $ref: '#/components/schemas/Language' }
+        rewritten_question: { type: [string, 'null'] }
+        filters: { $ref: '#/components/schemas/Filters' }
+        citations: { type: array, items: { $ref: '#/components/schemas/Citation' } }
+        sources: { type: array, items: { $ref: '#/components/schemas/SourceCard' } }
+        rating: { type: [string, 'null'], enum: [up, down, null] }
+        trace_id: { type: string }
+        created_at: { type: string, format: date-time }
+    Conversation:
+      allOf:
+        - $ref: '#/components/schemas/ConversationSummary'
+        - type: object
+          properties:
+            messages: { type: array, items: { $ref: '#/components/schemas/Message' } }
+
+    Vehicle:
+      type: object
+      properties:
+        make: { type: string }
+        model: { type: string }
+        model_year: { type: integer }
+    Record:
+      type: object
+      required: [id, type, source_id, title, vehicles, components, body_text, provenance]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [recall, complaint] }
+        source_id: { type: string }
+        title: { type: string }
+        vehicle_summary: { type: string }
+        vehicles: { type: array, items: { $ref: '#/components/schemas/Vehicle' } }
+        components:
+          type: array
+          items:
+            type: object
+            properties:
+              component: { type: string }
+              component_raw: { type: string }
+        body_text: { type: string, description: Offsets in citations point into this text }
+        recall:
+          type: object
+          properties:
+            report_date: { type: string, format: date }
+            manufacturer: { type: string }
+            defect_summary: { type: string }
+            consequence: { type: string }
+            remedy: { type: string }
+            potentially_affected: { type: integer }
+        complaint:
+          type: object
+          properties:
+            incident_date: { type: string, format: date }
+            complaint_date: { type: string, format: date }
+            narrative: { type: string }
+            crash: { type: boolean }
+            fire: { type: boolean }
+            injuries: { type: integer }
+            deaths: { type: integer }
+        nhtsa_url: { type: [string, 'null'], format: uri }
+        provenance:
+          type: object
+          required: [source, retrieved_at]
+          properties:
+            source: { type: string, const: NHTSA }
+            source_file: { type: string }
+            retrieved_at: { type: string, format: date-time }
+            ingestion_run_id: { type: string, format: uuid }
+
+    FilterOption:
+      type: object
+      properties:
+        value: { type: string }
+        label: { type: string }
+        count: { type: integer }
+    FilterOptions:
+      type: object
+      properties:
+        makes: { type: array, items: { $ref: '#/components/schemas/FilterOption' } }
+        models: { type: array, items: { $ref: '#/components/schemas/FilterOption' }, description: Only when make is given }
+        years: { type: array, items: { $ref: '#/components/schemas/FilterOption' } }
+        components: { type: array, items: { $ref: '#/components/schemas/FilterOption' } }
+        coverage:
+          type: object
+          description: Shown in the footer and refusals (FR-ING-04, FR-UI-11)
+          properties:
+            text: { type: string }
+            last_loaded_at: { type: string, format: date-time }
+
+    FeedbackRequest:
+      type: object
+      required: [message_id, rating]
+      properties:
+        message_id: { type: string, format: uuid }
+        rating: { type: string, enum: [up, down] }
+        reasons:
+          type: array
+          items: { type: string, enum: [wrong_facts, missing_information, wrong_citation, not_relevant, wrong_language, other] }
+        comment: { type: string, maxLength: 500 }
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+
+    IngestionScope:
+      type: object
+      properties:
+        makes:
+          oneOf:
+            - { type: string, const: all_light_vehicles }
+            - { type: array, items: { type: string } }
+        year_from: { type: integer, default: 2019 }
+        year_to: { type: integer, default: 2025 }
+    IngestionRun:
+      type: object
+      required: [id, status, scope, started_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [running, success, partial, failed, no_change, cancelled] }
+        scope: { $ref: '#/components/schemas/IngestionScope' }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        current_stage: { type: [string, 'null'], enum: [download, parse, normalise, chunk, embed, index, null] }
+        stages:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              state: { type: string, enum: [waiting, running, done, failed] }
+              progress: { type: number, minimum: 0, maximum: 1 }
+              detail: { type: string }
+              seconds: { type: number }
+        counts:
+          type: object
+          description: read = inserted + updated + unchanged + rejected (FR-ING-09)
+          properties:
+            read: { type: integer }
+            inserted: { type: integer }
+            updated: { type: integer }
+            unchanged: { type: integer }
+            rejected: { type: integer }
+            chunks: { type: integer }
+            embeddings: { type: integer }
+        unmapped_components: { type: array, items: { type: string } }
+        pii_replacements: { type: integer }
+        tokens: { type: integer }
+        cost_eur: { type: number }
+        error: { type: [string, 'null'] }
+
+    PipelineConfig:
+      type: object
+      required: [id, name, version, settings, is_active, immutable]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        version: { type: integer }
+        file_path: { type: string }
+        is_active: { type: boolean }
+        immutable: { type: boolean, description: Used by an eval run }
+        embeddings_complete: { type: boolean }
+        eval_runs: { type: integer }
+        settings: { type: object, additionalProperties: true }
+
+    EvalRunRequest:
+      type: object
+      required: [config_id, test_set_version]
+      properties:
+        config_id: { type: string, format: uuid }
+        test_set_version: { type: string, examples: [1.0.0] }
+        confirm_cost: { type: boolean, default: false, description: Required when the estimate exceeds €2 (NFR-COST-03) }
+    EvalMetrics:
+      type: object
+      properties:
+        hit_rate_at_1: { type: number }
+        hit_rate_at_5: { type: number }
+        hit_rate_at_10: { type: number }
+        recall_at_10: { type: number }
+        mrr: { type: number }
+        faithfulness: { type: number }
+        answer_relevance: { type: number }
+        citation_precision: { type: number }
+        refusal_accuracy: { type: number }
+        false_refusal_rate: { type: number }
+        language_accuracy: { type: number }
+        unknown_identifier_answers: { type: integer }
+        injection_followed: { type: integer }
+        p95_ttft_ms: { type: integer }
+        by_language: { type: object, additionalProperties: true }
+    EvalRun:
+      type: object
+      required: [id, config_id, test_set_version, status, started_at]
+      properties:
+        id: { type: string, format: uuid }
+        config_id: { type: string, format: uuid }
+        config_name: { type: string }
+        test_set_version: { type: string }
+        status: { type: string, enum: [running, success, failed] }
+        progress: { type: object, properties: { done: { type: integer }, total: { type: integer }, errors: { type: integer } } }
+        started_at: { type: string, format: date-time }
+        duration_s: { type: number }
+        cost_estimate_eur: { type: number }
+        cost_eur: { type: number }
+        git_commit: { type: string }
+        prompt_versions: { type: object, additionalProperties: { type: string } }
+        metrics: { $ref: '#/components/schemas/EvalMetrics' }
+    EvalComparison:
+      type: object
+      properties:
+        base: { $ref: '#/components/schemas/EvalRun' }
+        other: { $ref: '#/components/schemas/EvalRun' }
+        deltas: { type: object, additionalProperties: { type: number } }
+        changed_questions:
+          type: array
+          items:
+            type: object
+            properties:
+              question_id: { type: string }
+              question: { type: string }
+              base_outcome: { type: string }
+              other_outcome: { type: string }
+              base_answer: { type: string }
+              other_answer: { type: string }
+
+paths:
+  /v1/chat:
+    post:
+      tags: [chat]
+      summary: Ask a question; streams the answer as server-sent events
+      description: |
+        Event order: `meta` → `token`* → `sources` → `done`, or `meta` → `error` (SRS §6.2, FR-GEN-05).
+        Small talk (FR-GEN-09): `meta` → `token`* (template text) → `sources` (empty) → `done` with `answer_type: small_talk`.
+        Refusal (FR-GEN-04): `sources.no_sources` is filled and `done.answer_type` is `refusal`.
+        Closing the connection cancels the upstream LLM request (trace flag `cancelled`).
+      security: [{ sessionCookie: [] }]
+      parameters: [{ $ref: '#/components/parameters/RequestId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatRequest' }
+      responses:
+        '200':
+          description: SSE stream. Each event's `data` is JSON matching MetaEvent, TokenEvent, SourcesEvent, DoneEvent or ErrorEvent.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Error' }
+
+  /v1/conversations:
+    get:
+      tags: [chat]
+      summary: Last 30 conversations of this session (FR-UI-07)
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/ConversationSummary' }, maxItems: 30 }
+
+  /v1/conversations/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [chat]
+      summary: Conversation with messages (owner only)
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Conversation' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [chat]
+      summary: Rename
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [title], properties: { title: { type: string, minLength: 1, maxLength: 60 } } }
+      responses:
+        '204': { description: Renamed }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [chat]
+      summary: Delete permanently (not hidden)
+      security: [{ sessionCookie: [] }]
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/records/{id}:
+    get:
+      tags: [records]
+      summary: Full record with provenance (FR-UI-05, FR-ING-11)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string }, example: 'recall:23V456000' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Record' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/filters:
+    get:
+      tags: [records]
+      summary: Filter options with record counts, and data coverage (FR-UI-06)
+      parameters:
+        - { name: make, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/FilterOptions' } } } }
+
+  /v1/feedback:
+    post:
+      tags: [feedback]
+      summary: Rate an answer; repeating updates the rating (FR-FB-01…03)
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackRequest' } } }
+      responses:
+        '201': { description: Saved and attached to the trace as a score }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/admin/login:
+    post:
+      tags: [admin]
+      summary: Admin sign-in; 5 failures in 10 min per IP → blocked 15 min (FR-ADM-01)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LoginRequest' } } }
+      responses:
+        '204': { description: Signed in; sets aletheia_admin cookie }
+        '401': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /v1/admin/logout:
+    post:
+      tags: [admin]
+      security: [{ adminCookie: [] }]
+      responses:
+        '204': { description: Signed out }
+
+  /v1/admin/ingestion-runs:
+    get:
+      tags: [admin]
+      summary: Past and current runs
+      security: [{ adminCookie: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/IngestionRun' } } } } }
+        '401': { $ref: '#/components/responses/Error' }
+    post:
+      tags: [admin]
+      summary: Start a run (one at a time)
+      security: [{ adminCookie: [] }]
+      requestBody:
+        content: { application/json: { schema: { $ref: '#/components/schemas/IngestionScope' } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/IngestionRun' } } } }
+        '409': { description: Another run is in progress (code run_in_progress), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /v1/admin/ingestion-runs/{id}:
+    get:
+      tags: [admin]
+      summary: Status, stage progress and report (poll every 2 s while running)
+      security: [{ adminCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/IngestionRun' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/admin/ingestion-runs/{id}/cancel:
+    post:
+      tags: [admin]
+      security: [{ adminCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '202': { description: Cancellation requested; run ends as partial }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /v1/admin/configs:
+    get:
+      tags: [admin]
+      summary: Configs loaded from configs/*.yaml (read-only, D-18)
+      security: [{ adminCookie: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PipelineConfig' } } } } }
+  /v1/admin/configs/{id}/activate:
+    post:
+      tags: [admin]
+      summary: Make this the active config for new questions (FR-ADM-04)
+      security: [{ adminCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Activated, content: { application/json: { schema: { $ref: '#/components/schemas/PipelineConfig' } } } }
+        '409': { description: Embeddings incomplete (code embeddings_incomplete), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /v1/admin/eval-runs:
+    get:
+      tags: [admin]
+      security: [{ adminCookie: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/EvalRun' } } } } }
+    post:
+      tags: [admin]
+      summary: Start an eval run; returns the cost estimate (NFR-COST-03). Warns if the same config + test set already ran (UC-08 1a).
+      security: [{ adminCookie: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/EvalRunRequest' } } }
+      responses:
+        '202': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/EvalRun' } } } }
+        '409': { description: Duplicate run exists (details.existing_run_id) or estimate above €2 without confirm_cost, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /v1/admin/eval-runs/{id}:
+    get:
+      tags: [admin]
+      security: [{ adminCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: compare_with, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Run, or comparison when compare_with is given (FR-EVAL-07)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/EvalRun' }
+                  - { $ref: '#/components/schemas/EvalComparison' }
+
+  /v1/admin/feedback:
+    get:
+      tags: [admin]
+      summary: Feedback list (FR-ADM-05)
+      security: [{ adminCookie: [] }]
+      parameters:
+        - { name: rating, in: query, schema: { type: string, enum: [up, down] } }
+        - { name: reason, in: query, schema: { type: string } }
+        - { name: config_id, in: query, schema: { type: string, format: uuid } }
+        - { name: since, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object, additionalProperties: true } } } } }
+
+  /v1/admin/costs:
+    get:
+      tags: [admin]
+      summary: Daily cost totals and today's spend vs the cap (FR-OBS-02, NFR-SEC-08)
+      security: [{ adminCookie: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+
+  /v1/health:
+    get:
+      tags: [ops]
+      summary: Process alive (FR-OBS-04)
+      responses:
+        '200': { description: OK }
+  /v1/ready:
+    get:
+      tags: [ops]
+      summary: Database reachable, active config loaded, LLM provider reachable within 2 s
+      responses:
+        '200': { description: Ready }
+        '503': { $ref: '#/components/responses/Error' }
