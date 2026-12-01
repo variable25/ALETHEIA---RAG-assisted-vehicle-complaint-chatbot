@@ -1,0 +1,67 @@
+[project]
+name = "aletheia"
+version = "0.1.0"
+description = "Grounded question answering over NHTSA vehicle recalls and complaints"
+requires-python = ">=3.12,<3.13"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["model", "data", "backend", "qa"]
+
+[tool.uv.sources]
+aletheia-model = { workspace = true }
+aletheia-data = { workspace = true }
+aletheia-api = { workspace = true }
+aletheia-qa = { workspace = true }
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "pyright>=1.1.390",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S", "B"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+include = ["model/src", "data/src", "backend/src", "qa/src"]
+strict = ["model/src", "data/src/aletheia_data/domain"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["model/tests", "data/tests", "backend/tests", "qa/tests"]
+addopts = "-ra --import-mode=importlib"
+markers = [
+    "integration: needs local services (Postgres, Ollama); skipped in CI unless enabled",
+    "gpu: needs a CUDA GPU",
+]
+
+[tool.coverage.run]
+source = ["model/src", "data/src", "backend/src", "qa/src"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 60
+skip_empty = true
