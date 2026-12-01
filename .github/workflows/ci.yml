@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: python (lint, types, tests, coverage)
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: aletheia
+          POSTGRES_USER: aletheia_owner
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U aletheia_owner -d aletheia"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: aletheia
+      POSTGRES_USER: aletheia_owner
+      POSTGRES_PASSWORD: ci-only-password
+      ALETHEIA_API_DB_PASSWORD: ci-only-api
+      ALETHEIA_INGEST_DB_PASSWORD: ci-only-ingest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install workspace
+        run: uv sync --all-packages --frozen
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Types
+        run: uv run pyright
+      - name: Tests with coverage (NFR-MAIN-01, gate 60 %)
+        run: uv run pytest -m "not gpu" --cov --cov-report=term-missing
+      - name: Migrations up and down (when present)
+        run: |
+          if [ -f data/alembic.ini ]; then
+            uv run --package aletheia-data alembic -c data/alembic.ini upgrade head
+            uv run --package aletheia-data alembic -c data/alembic.ini downgrade base
+            uv run --package aletheia-data alembic -c data/alembic.ini upgrade head
+          else
+            echo "No migrations yet"
+          fi
+
+  secrets:
+    name: secret scan (NFR-SEC-01)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 detect --source /repo --redact --no-banner
