@@ -1,0 +1,41 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# Data and models (never commit large or downloaded files)
+data/raw/
+data/cache/
+*.zip
+*.parquet
+models/
+*.safetensors
+*.bin
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
