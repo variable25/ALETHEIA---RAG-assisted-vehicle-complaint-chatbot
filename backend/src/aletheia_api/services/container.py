@@ -8,7 +8,9 @@ and the model client.
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 from aletheia_model import (
@@ -36,6 +38,7 @@ from aletheia_api.repositories.chunk_repo import ChunkRepository
 from aletheia_api.repositories.config_repo import ConfigRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.eval_repo import EvalRepository
 from aletheia_api.repositories.feedback_repo import FeedbackRepository
 from aletheia_api.repositories.ingestion_repo import IngestionRepository
 from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
@@ -46,9 +49,25 @@ from aletheia_api.retrieval.rerank import RerankStage, create_reranker
 from aletheia_api.services.chat import ChatService
 from aletheia_api.services.configs import ConfigRegistry
 from aletheia_api.services.conversations import ConversationsService
+from aletheia_api.services.evals import EvalService
 from aletheia_api.services.feedback import FeedbackService
 from aletheia_api.services.ingestion import IngestionService
 from aletheia_api.services.records import RecordsService
+
+
+def git_commit() -> str | None:
+    """Short hash of the code the API runs, stored with every eval run (FR-EVAL-06). None outside a repo."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
 
 
 @dataclass
@@ -124,6 +143,20 @@ def build_resources(settings: Settings) -> Resources:
         "configs": registry,
         "records": RecordsService(records, coverage.get),
         "ingestion": IngestionService(IngestionRepository(pool.connection)),
+        "evals": EvalService(
+            EvalRepository(pool.connection),
+            registry.list,
+            testset_dir=Path(settings.eval_testset_dir),
+            runs_dir=Path(settings.eval_runs_dir),
+            base_url=settings.eval_base_url,
+            model_names={
+                "chat": settings.mistral_chat_model
+                if settings.llm_provider == "mistral"
+                else "qwen2.5:7b-instruct"
+            },
+            git_commit=git_commit,
+            cost_per_question_eur=settings.eval_cost_per_question_eur,
+        ),
         "retention": RetentionRepository(pool.connection),
         "feedback": FeedbackService(
             FeedbackRepository(pool.connection),
@@ -154,6 +187,10 @@ def get_chat_service(app: FastAPI) -> ChatService:
 
 def get_config_registry(app: FastAPI) -> ConfigRegistry:
     return cast(ConfigRegistry, get_service(app, "configs"))
+
+
+def get_eval_service(app: FastAPI) -> EvalService:
+    return cast(EvalService, get_service(app, "evals"))
 
 
 def get_ingestion_service(app: FastAPI) -> IngestionService:

@@ -1131,3 +1131,53 @@ def test_FR_ADM_02_ingestion_repository_lists_reads_and_cancels_a_run(corpus: Co
     assert repo.request_cancel(live[0]) == "not_running"  # already asked
     cancelled = repo.get(live[0])
     assert cancelled is not None and cancelled.cancel_requested and cancelled.status == "running"
+
+
+# --- FR-EVAL-06: eval runs (BE-18) --------------------------------------------------------------
+
+
+def test_FR_EVAL_06_eval_repository_stores_a_run_once_with_its_results(corpus: Corpus) -> None:
+    from aletheia_api.repositories.eval_repo import EvalRepository, NewResult
+
+    repo = EvalRepository(locked(corpus.conn))
+    config = corpus.conn.execute(
+        """INSERT INTO pipeline_configs (name, version, settings, file_path, file_sha256)
+           VALUES (%s, 1, '{}', 'x.yaml', %s) RETURNING id""",
+        (f"evaltest{corpus.suffix}", "0" * 64),
+    ).fetchone()
+    assert config is not None
+    if repo.running_id() is not None:
+        pytest.skip("a real eval run is active in this database")
+
+    run_id = repo.insert_run(config[0], "1.0.0", {"answer": "v1"}, {"chat": "m"}, "abc1234", 0.02)
+    assert repo.running_id() == run_id
+    assert repo.find_duplicate(config[0], "1.0.0") == run_id
+    running = repo.get_run(run_id)
+    assert running is not None and running.status == "running" and running.done == 0
+    assert running.config_name == f"evaltest{corpus.suffix}.v1" and running.prompt_versions == {
+        "answer": "v1"
+    }
+
+    def result(qid: str, answer_type: str | None, error: str | None) -> NewResult:
+        scores = {"outcome": "correct", "question": "q?"}
+        return NewResult(qid, ["recall:R1"], "text", answer_type, ["recall:R1"], scores, 1500, 10, 5, error)
+
+    results = [result("Q1", "answer", None), result("Q2", "refusal", None), result("Q3", None, "boom")]
+    repo.finish_run(run_id, "success", 12.5, 0.003, {"mrr": 0.75}, None, results)
+    done = repo.get_run(run_id)
+    assert done is not None and done.status == "success" and done.metrics == {"mrr": 0.75}
+    assert done.done == 3 and done.errors == 1 and done.duration_s == 12.5 and done.cost_eur == 0.003
+    stored = repo.results(run_id)
+    assert [r.question_id for r in stored] == ["Q1", "Q2", "Q3"]
+    assert stored[1].answer_type == "refusal" and stored[0].scores["outcome"] == "correct"
+    assert stored[0].citations == ["recall:R1"] and stored[2].error == "boom"
+    assert repo.running_id() is None
+
+    # stored runs are read-only (FR-EVAL-06): a second finish changes nothing
+    repo.finish_run(run_id, "failed", 1.0, 9.0, None, "late", [result("Q9", "answer", None)])
+    again = repo.get_run(run_id)
+    assert again is not None and again.status == "success" and again.done == 3
+    assert any(r.id == run_id for r in repo.list_runs())
+    assert repo.get_run(uuid.uuid4()) is None
+    repo.fail_stale()  # the SQL runs; a fresh run is not stale
+    assert repo.average_cost_per_question() is not None

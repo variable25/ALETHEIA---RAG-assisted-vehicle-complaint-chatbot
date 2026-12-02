@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # Folders of the versioned config and prompt files (relative to the working directory = repo root).
     config_dir: str = "model/configs"
     prompts_dir: str = "model/prompts"
+    # BE-18: where the versioned test sets and the stored runs live, and where the eval job finds this API.
+    eval_testset_dir: str = "qa/testsets"
+    eval_runs_dir: str = "qa/runs"
+    eval_base_url: str = "http://127.0.0.1:8000"
+    eval_cost_per_question_eur: float = 0.004
     session_secret: SecretStr = SecretStr("")
     # FR-ADM-01: one admin account from the environment; the password only as an argon2 hash.
     admin_username: str = "admin"
