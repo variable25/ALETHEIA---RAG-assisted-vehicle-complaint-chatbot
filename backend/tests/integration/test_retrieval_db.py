@@ -1181,3 +1181,43 @@ def test_FR_EVAL_06_eval_repository_stores_a_run_once_with_its_results(corpus: C
     assert repo.get_run(uuid.uuid4()) is None
     repo.fail_stale()  # the SQL runs; a fresh run is not stale
     assert repo.average_cost_per_question() is not None
+
+
+# --- vehicle boost (BE tuning after the first eval, FR-RET-02) -------------------------------
+
+
+def test_FR_RET_02_only_recalls_limits_both_searches_to_recall_records(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    make, model = f"BOOST{sfx}", "Z9"
+    token = letters(int(sfx, 16) + 5)
+    recall = corpus.add_record(f"TEST-{sfx}-R", make, model, 2022, kind="recall")
+    complaint = corpus.add_record(f"{sfx}1", make, model, 2022, kind="complaint")
+    corpus.add_chunk(recall, f"{token} recall text", basis(2, a0=0.2))
+    corpus.add_chunk(complaint, f"{token} complaint text", basis(2, a0=0.1))
+    filters = Filters(make=make, model=model, year_from=2022, year_to=2022)
+
+    assert record_ids(repo.fulltext_search(token, filters, 10, STRATEGY)) == {recall, complaint}
+    assert record_ids(repo.fulltext_search(token, filters, 10, STRATEGY, only_recalls=True)) == {recall}
+    assert record_ids(repo.vector_search(basis(2), filters, 10, STRATEGY, MODEL)) == {recall, complaint}
+    assert record_ids(repo.vector_search(basis(2), filters, 10, STRATEGY, MODEL, only_recalls=True)) == {
+        recall
+    }
+    # without any filter the restriction works on its own too
+    assert complaint not in record_ids(
+        repo.fulltext_search(token, Filters(), 10, STRATEGY, only_recalls=True)
+    )
+
+
+def test_FR_RET_02_vehicle_pairs_lists_every_make_and_model_once(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    corpus.add_record(f"TEST-{sfx}-V1", f"PAIR{sfx}", "ALPHA", 2020)
+    corpus.add_record(
+        f"TEST-{sfx}-V2", f"PAIR{sfx}", "ALPHA", 2021, extra_vehicles=[(f"PAIR{sfx}", "BETA", 2021)]
+    )
+    pairs = repo.vehicle_pairs()
+    assert pairs.count((f"PAIR{sfx}", "ALPHA")) == 1
+    assert (f"PAIR{sfx}", "BETA") in pairs

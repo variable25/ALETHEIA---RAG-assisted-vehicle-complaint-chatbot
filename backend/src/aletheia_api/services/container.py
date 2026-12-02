@@ -49,6 +49,7 @@ from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.repositories.retention_repo import RetentionRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
+from aletheia_api.retrieval.vehicle import VehicleCatalog
 from aletheia_api.services.chat import ChatService
 from aletheia_api.services.configs import ConfigRegistry
 from aletheia_api.services.conversations import ConversationsService
@@ -95,6 +96,21 @@ def build_tracer(settings: Settings) -> Tracer:
     )
 
 
+class _CatalogCache:
+    """Loads the vehicle catalog on first use and keeps it (the vehicles change only at ingestion)."""
+
+    def __init__(self, load: Callable[[], list[tuple[str, str]]]) -> None:
+        self._load = load
+        self._catalog: VehicleCatalog | None = None
+        self._lock = threading.Lock()
+
+    def __call__(self) -> VehicleCatalog:
+        with self._lock:
+            if self._catalog is None:
+                self._catalog = VehicleCatalog(self._load())
+            return self._catalog
+
+
 def build_resources(settings: Settings) -> Resources:
     config = load_pipeline_config(settings.active_config, settings.config_dir)
     pool = create_pool(settings)
@@ -103,6 +119,7 @@ def build_resources(settings: Settings) -> Resources:
     records = RecordRepository(pool.connection)
     conversations = ConversationRepository(pool.connection)
     coverage = CoverageCache(records.get_coverage)
+    vehicle_catalog = _CatalogCache(chunks.vehicle_pairs)
     registry = ConfigRegistry(ConfigRepository(pool.connection), settings.config_dir, settings.active_config)
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
@@ -117,7 +134,7 @@ def build_resources(settings: Settings) -> Resources:
     prompts = PromptStore(settings.prompts_dir)
     services: dict[str, Any] = {
         "chat": ChatService(
-            retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
+            retriever=HybridRetriever(chunks, llm, lambda: config.retrieval, vehicles=vehicle_catalog),
             ranker=RerankStage(llm),
             records=records,
             generator=AnswerGenerator(llm),

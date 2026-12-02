@@ -306,12 +306,26 @@ async def test_FR_RET_03_rerank_fallback_is_a_flag_in_done() -> None:
     assert done["flags"] == ["rerank_fallback"]
 
 
-async def test_FR_GEN_02_answer_without_a_valid_marker_has_no_citations() -> None:
-    rig = Rig(generator=FakeGenerator([TextDelta("No markers here."), finished("")]))
-    events = await rig.run()
-    assert data(events, "done")["citations"] == []
-    assert data(events, "sources")["cited"] == []
-    assert len(data(events, "sources")["also_retrieved"]) == 3
+async def test_FR_GEN_02_answer_without_a_valid_marker_is_not_delivered_and_is_refused() -> None:
+    # No sentence of the answer cites a source (what an obeyed injection "reply only with X" looks like):
+    # nothing is delivered, the model is asked once more, and the user gets the refusal (AC 1).
+    generator = FakeGenerator([TextDelta("No markers here."), finished("")])
+    events = await Rig(generator=generator).run()
+    done = data(events, "done")
+    assert done["answer_type"] == "refusal"
+    assert done["citations"] == []
+    assert "sentence_removed" in done["flags"]
+    assert "regenerated" in done["flags"]
+    assert "No markers here" not in json.dumps([e.data for e in events if e.event == "token"], default=str)
+
+
+async def test_FR_GEN_02_an_uncited_sentence_between_cited_ones_is_left_out() -> None:
+    generator = FakeGenerator([TextDelta("It leaks [1]. Invented claim. It is fixed [2]."), finished("")])
+    events = await Rig(generator=generator).run()
+    text = "".join(data([e], "token")["text"] for e in events if e.event == "token")
+    assert "Invented claim" not in text
+    assert "[1]" in text and "[2]" in text
+    assert data(events, "done")["flags"] == ["sentence_removed"]
 
 
 async def test_FR_GEN_01_records_that_vanished_are_not_sent_to_the_model() -> None:
@@ -392,7 +406,7 @@ async def test_FR_GEN_05_llm_timeout_before_text_is_an_error_event() -> None:
 
 async def test_FR_GEN_05_failure_after_the_first_token_replaces_done_with_an_error() -> None:
     generator = FakeGenerator(
-        [TextDelta("Partial answer. More"), finished("")], error=LLMUnavailableError("down")
+        [TextDelta("Partial answer [1]. More"), finished("")], error=LLMUnavailableError("down")
     )
     events = await Rig(generator=generator).run()
 
@@ -1201,7 +1215,7 @@ async def test_FR_UI_03_cancelling_the_request_task_also_keeps_the_partial_answe
 
     class Slow(FakeGenerator):
         async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:  # type: ignore[override]
-            yield TextDelta("First sentence. ")
+            yield TextDelta("First sentence [1]. ")
             yield TextDelta("Second")
             await release.wait()
 

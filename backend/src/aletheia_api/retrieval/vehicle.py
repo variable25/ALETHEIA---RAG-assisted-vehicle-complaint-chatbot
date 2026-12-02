@@ -1,0 +1,82 @@
+"""Vehicle named in a question (FR-RET-02: the make, model and year of a question must count).
+
+A recall chunk lists only the first few vehicles of its record ("BMW 230I, 840I, Alpina B8 +5 more"),
+so neither the vector nor the full-text search can tell that a recall also covers the Z4. The full
+vehicle list lives in ``record_vehicles``. This module finds the make and model that a question
+names, by matching the question against the (make, model) pairs of the database, so the retriever can
+run an extra search limited to that vehicle. It is a boost, not a filter: the normal searches still
+run over everything the user's own filters allow.
+
+Pure functions and one small class, so it is tested without a database.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+_YEAR = re.compile(r"(?<![\dA-Za-z])(20(?:19|2[0-5]))(?![\dA-Za-z])")
+# "recall", "recalled", "recalls", "Rückruf", "Rückrufe", "Rückrufaktion", also without umlauts.
+_RECALL_INTENT = re.compile(r"recall|r(?:ü|ue|u)ckruf", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class VehicleMention:
+    make: str
+    model: str
+    year: int | None
+
+
+def _normalise(text: str) -> str:
+    """Upper-case, every run of characters other than letters, digits and dots becomes one space."""
+    return re.sub(r"[^A-Z0-9.]+", " ", text.upper()).strip()
+
+
+def mentions_recall(*texts: str) -> bool:
+    """True when the question asks about recalls (so the extra search can be limited to recalls)."""
+    return any(_RECALL_INTENT.search(t) for t in texts)
+
+
+class VehicleCatalog:
+    """The (make, model) pairs of the database, matched against question text."""
+
+    def __init__(self, pairs: Iterable[tuple[str, str]]) -> None:
+        by_make: dict[str, list[tuple[str, str]]] = {}
+        make_original: dict[str, str] = {}
+        for make, model in pairs:
+            norm_make, norm_model = _normalise(make), _normalise(model)
+            if not norm_make or not norm_model:
+                continue
+            make_original.setdefault(norm_make, make)
+            by_make.setdefault(norm_make, []).append((norm_model, model))
+        self._makes = make_original
+        # Longest model name first, so "SANTA FE HYBRID" wins over "SANTA FE".
+        self._models = {
+            make: sorted(set(models), key=lambda m: (-len(m[0]), m[0])) for make, models in by_make.items()
+        }
+
+    def __len__(self) -> int:
+        return len(self._makes)
+
+    def find(self, *texts: str) -> VehicleMention | None:
+        """The vehicle named in the texts, or ``None``.
+
+        The make must appear as whole words, then the longest model of that make that appears as
+        whole words. The year is the first 2019-2025 number in the texts. When several makes match
+        (a question that compares two), the make with the longest matching model wins.
+        """
+        padded = " " + " ".join(_normalise(t) for t in texts) + " "
+        best: tuple[int, str, str] | None = None
+        for norm_make, make in self._makes.items():
+            if f" {norm_make} " not in padded:
+                continue
+            for norm_model, model in self._models[norm_make]:
+                if f" {norm_model} " in padded:
+                    if best is None or len(norm_model) > best[0]:
+                        best = (len(norm_model), make, model)
+                    break
+        if best is None:
+            return None
+        year_match = next((m for t in texts if (m := _YEAR.search(t))), None)
+        return VehicleMention(best[1], best[2], int(year_match.group(1)) if year_match else None)

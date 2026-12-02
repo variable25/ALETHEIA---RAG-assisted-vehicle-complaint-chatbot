@@ -128,6 +128,11 @@ class RetrievalSettings(BaseModel):
     fts_match: FtsMatch = "any"
     exact_match_boost: bool = True
     max_exact_chunks: int = Field(default=6, ge=1, le=30)
+    # Extra searches limited to the make, model and year the question names (retrieval/vehicle.py).
+    # They are fused with the normal searches, never replace them. When the question asks about
+    # recalls they only look at recalls.
+    vehicle_boost: bool = False
+    vehicle_boost_k: int = Field(default=20, ge=1, le=100)
 
     # --- reranking and relevance threshold (FR-RET-03, FR-RET-04) -------------------------------
     reranker_on: bool = True

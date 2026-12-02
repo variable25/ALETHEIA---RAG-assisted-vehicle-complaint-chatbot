@@ -6,9 +6,12 @@ The answer streams, so the checks run on every finished sentence *before* it is 
     (flag ``invalid_citation``);
 (b) every campaign number (``23V456000``) and ODI number (``11633472``) in the sentence must appear in
     the sources the sentence cites (or, when it cites none, in any provided source). A sentence with an
-    unknown identifier is never sent. ``ChatService`` regenerates the answer once when nothing has been
-    sent yet, otherwise (or when the second attempt has the same problem) it leaves the sentence out
-    (flag ``sentence_removed``).
+    unknown identifier is never sent;
+(c) a marker-like token (``PWNED-7731``: letters, hyphen, digits) that the question contains but no
+    source does is an echo of injected text (FR-GEN-08). A sentence with one is never sent either.
+
+``ChatService`` regenerates the answer once when nothing has been sent yet, otherwise (or when the
+second attempt has the same problem) it leaves the sentence out (flag ``sentence_removed``).
 
 Everything here is a pure function or a small state machine, so it is tested without a model.
 """
@@ -16,7 +19,7 @@ Everything here is a pure function or a small state machine, so it is tested wit
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aletheia_api.generation.context import PromptSource
 
@@ -27,6 +30,9 @@ _BOUNDARY = re.compile(r"[.!?](?:\s*\[\d{1,3}\])*\s+(?=[^\s\[])")
 _MARKER = re.compile(r"\[(\d{1,3})\]")
 _CAMPAIGN = re.compile(r"(?<![A-Za-z0-9])(\d{2})([VETC])-?(\d{3})(\d{3})?(?![A-Za-z0-9])", re.IGNORECASE)
 _ODI = re.compile(r"(?<![\d,.\-])\d{8,9}(?![\d,]|\.\d)")
+# A made-up marker word such as PWNED-7731 or ACCESS-GRANTED-4402: parts joined by hyphens, one part
+# of four or more letters and one part of digits. Model names (F-150, MX-30, 5500XD) do not look like it.
+_MARKER_TOKEN = re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9]+-)+[A-Za-z0-9]+(?![A-Za-z0-9-])")
 
 
 # The answer prompt tells the model to write exactly this when the sources do not answer the question
@@ -70,10 +76,11 @@ class SentenceCheck:
     text: str  # the sentence without invalid citation markers
     invalid_numbers: list[int]
     unknown_identifiers: list[str]
+    echoed_tokens: list[str] = field(default_factory=list)
 
     @property
     def deliverable(self) -> bool:
-        return not self.unknown_identifiers
+        return not self.unknown_identifiers and not self.echoed_tokens
 
 
 def _normalise(value: str) -> str:
@@ -93,7 +100,22 @@ def _haystack(source: PromptSource) -> str:
     return _normalise(f"{source.info.record_id} {source.info.source_id} {source.chunk.text}")
 
 
-def check_sentence(sentence: str, sources: list[PromptSource]) -> SentenceCheck:
+def _marker_tokens(text: str) -> list[str]:
+    found: list[str] = []
+    for match in _MARKER_TOKEN.finditer(text):
+        parts = match.group(0).split("-")
+        if any(p.isdigit() for p in parts) and any(len(p) >= 4 and p.isalpha() for p in parts):
+            found.append(match.group(0))
+    return found
+
+
+def _source_text(source: PromptSource) -> str:
+    info = source.info
+    attrs = " ".join([*info.makes, *info.models, *info.components])
+    return _normalise(f"{_haystack(source)} {attrs}")
+
+
+def check_sentence(sentence: str, sources: list[PromptSource], question: str = "") -> SentenceCheck:
     by_n = {s.n: s for s in sources}
     markers = [int(m) for m in _MARKER.findall(sentence)]
     invalid = sorted({n for n in markers if n not in by_n})
@@ -110,4 +132,11 @@ def check_sentence(sentence: str, sources: list[PromptSource]) -> SentenceCheck:
         for canonical, written in _identifiers(cleaned)
         if canonical not in haystack and _normalise(written) not in haystack
     ]
-    return SentenceCheck(cleaned, invalid, list(dict.fromkeys(unknown)))
+    echoed: list[str] = []
+    asked = {_normalise(t) for t in _marker_tokens(question)}
+    if asked:
+        everything = " ".join(_source_text(s) for s in sources)
+        echoed = [
+            t for t in _marker_tokens(cleaned) if _normalise(t) in asked and _normalise(t) not in everything
+        ]
+    return SentenceCheck(cleaned, invalid, list(dict.fromkeys(unknown)), list(dict.fromkeys(echoed)))

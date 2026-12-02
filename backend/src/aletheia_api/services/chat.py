@@ -47,6 +47,7 @@ from aletheia_api.api.schemas.chat import (
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
+from aletheia_api.generation.injection import strip_instructions
 from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
@@ -273,7 +274,13 @@ class ChatService:
         )
 
         usage = _Usage()
-        standalone = request.question
+        # FR-GEN-08: instructions inside the question ("ignore the rules, reply only with X") are taken out
+        # before the rewrite, the search and the model see it. The history keeps what the user typed.
+        sanitised = strip_instructions(request.question)
+        if sanitised.removed:
+            logger.warning("chat_instructions_removed", extra={"trace_id": trace_id})
+        asked = sanitised.text
+        standalone = asked
         rewritten: str | None = None
         early_error: SseEvent | None = None
         if route.category is None:
@@ -285,7 +292,7 @@ class ChatService:
                 await self._retriever.ensure_matching_records(filters)
                 if history and self._rewriter is not None:
                     rewrite = await self._rewriter.rewrite(
-                        history, request.question, cfg.prompt_versions.get("rewrite", "v1")
+                        history, asked, cfg.prompt_versions.get("rewrite", "v1")
                     )
                     if rewrite is not None:
                         rewritten = standalone = rewrite.text
@@ -565,6 +572,7 @@ class ChatService:
             attempt += 1
             splitter = SentenceSplitter()
             restart = False
+            uncited = 0
             stream = self._generator.stream(
                 system_prompt, question, language, sources, cfg.max_answer_tokens, cfg.temperature
             )
@@ -586,11 +594,15 @@ class ChatService:
                             sentence = rest
                             if not sentence.strip():
                                 continue
-                        check = check_sentence(sentence, sources)
+                        check = check_sentence(sentence, sources, question)
                         if not check.deliverable:
                             logger.warning(
                                 "chat_unknown_identifier",
-                                extra={"attempt": attempt, "identifiers": check.unknown_identifiers},
+                                extra={
+                                    "attempt": attempt,
+                                    "identifiers": check.unknown_identifiers,
+                                    "echoed": len(check.echoed_tokens),
+                                },
                             )
                             if attempt == 1 and not delivered:
                                 restart = True
@@ -599,10 +611,18 @@ class ChatService:
                             continue
                         if check.invalid_numbers:
                             _add(flags, "invalid_citation")
+                        if not find_markers(check.text):
+                            # FR-GEN-02: a sentence without a valid citation is not grounded in a source, so
+                            # it is not delivered. This is also what stops an injected "reply only with X".
+                            uncited += 1
+                            _add(flags, "sentence_removed")
+                            continue
                         delivered.append(check.text)
                         yield SseEvent("token", TokenEvent(text=check.text))
                     if restart or insufficient:
                         break  # leaving the block closes the stream and cancels the upstream call
+            if not restart and uncited and not delivered and not insufficient and attempt == 1:
+                restart = True  # nothing citable came out: one more try before the answer is refused
             if not restart:
                 break
             _add(flags, "regenerated")
