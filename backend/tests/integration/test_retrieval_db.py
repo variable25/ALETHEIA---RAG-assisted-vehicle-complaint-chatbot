@@ -29,10 +29,13 @@ import psycopg
 import pytest
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
+from aletheia_api.repositories.config_repo import ConfigRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository, StoredMessage
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.feedback_repo import FeedbackRepository
 from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
+from aletheia_api.repositories.retention_repo import STATEMENTS, RetentionRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.models import (
     Filters,
@@ -891,3 +894,202 @@ def test_NFR_SEC_03_api_role_can_record_and_read_login_attempts(corpus: Corpus) 
         len(repo.failures_since(ip_hash, datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)))
         == 1
     )
+
+
+# --- records, filters, feedback, retention, configs ----------------------------------------------
+
+
+def test_FR_UI_05_a_full_record_is_read_with_vehicles_components_and_provenance(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    rid = corpus.add_record(f"REC-{sfx}", f"RECMAKE{sfx}", "ALPHA", 2022, components=("Brakes",))
+    repo = RecordRepository(locked(corpus.conn))
+
+    record = repo.get_record(rid)
+
+    assert record is not None
+    assert (record.type, record.source_id) == ("recall", f"REC-{sfx}")
+    assert record.vehicles == [(f"RECMAKE{sfx}".title(), "Alpha", 2022)]
+    assert record.components == [("Brakes", "Brakes (raw)")]
+    assert record.fields["defect_summary"] == "defect" and record.fields["narrative"] is None
+    assert record.source_file == "synthetic.txt" and record.ingestion_run_id == corpus.run_id
+    assert repo.get_record(f"recall:MISSING-{sfx}") is None
+
+
+def test_FR_UI_06_filter_counts_count_records_not_vehicle_rows(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    make = f"CNTMAKE{sfx}"
+    corpus.add_record(f"C1-{sfx}", make, "ALPHA", 2020, components=("Brakes", "Steering"))
+    corpus.add_record(f"C2-{sfx}", make, "ALPHA", 2020, extra_vehicles=[(make, "BETA", 2021)])
+    repo = RecordRepository(locked(corpus.conn))
+
+    counts = repo.filter_counts(make.lower())
+
+    assert [(m.value, m.count) for m in counts.makes if m.value == make] == [(make, 2)]
+    assert {(m.value, m.count) for m in counts.models} == {("ALPHA", 2), ("BETA", 1)}
+    assert {(y.value, y.count) for y in counts.years if y.value in {"2020", "2021"}} == {
+        ("2020", 2),
+        ("2021", 1),
+    }
+    assert {(c.value, c.count) for c in counts.components} == {("Brakes", 2), ("Steering", 1)}
+    assert repo.filter_counts().models == []  # no make: no models
+
+
+def test_FR_FB_03_feedback_is_one_row_per_answer_and_the_second_rating_replaces_the_first(
+    corpus: Corpus,
+) -> None:
+    conversations = ConversationRepository(locked(corpus.conn))
+    feedback = FeedbackRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _stamp(conversations, _msg(conversation, "user", "Brake recalls?"), session, title="Brake recalls?")
+    answer = _msg(conversation, "assistant", "Answer", "answer", trace_id="trace-1")
+    _stamp(conversations, answer, session)
+
+    context = feedback.message_context(answer.id, session)
+    assert context is not None
+    assert (context.conversation_id, context.trace_id, context.question) == (
+        conversation,
+        "trace-1",
+        "Brake recalls?",
+    )
+    assert feedback.message_context(answer.id, "someone-else") is None  # not this session's answer
+    assert feedback.message_context(uuid.uuid4(), session) is None
+
+    first = feedback.upsert(context, "down", ["wrong_facts"], "no")
+    second = feedback.upsert(context, "up", [], None)
+
+    assert first == second  # the same row
+    rows = feedback.list(rating="up")
+    mine = [r for r in rows if r.message_id == answer.id]
+    assert len(mine) == 1 and mine[0].reasons == [] and mine[0].comment is None
+    assert mine[0].conversation_id == conversation and mine[0].question_text == "Brake recalls?"
+    assert [r for r in feedback.list(rating="down") if r.message_id == answer.id] == []
+
+
+def test_FR_ADM_05_feedback_list_filters(corpus: Corpus) -> None:
+    conversations = ConversationRepository(locked(corpus.conn))
+    feedback = FeedbackRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _stamp(conversations, _msg(conversation, "user", "q"), session, title="q")
+    answer = _msg(conversation, "assistant", "a", "answer")
+    _stamp(conversations, answer, session)
+    context = feedback.message_context(answer.id, session)
+    assert context is not None
+    feedback.upsert(context, "down", ["wrong_facts", "other"], None)
+
+    assert any(r.message_id == answer.id for r in feedback.list(reason="wrong_facts"))
+    assert not any(r.message_id == answer.id for r in feedback.list(reason="wrong_language"))
+    assert any(
+        r.message_id == answer.id
+        for r in feedback.list(since=datetime.date.today() - datetime.timedelta(days=1))
+    )
+    assert not any(
+        r.message_id == answer.id
+        for r in feedback.list(since=datetime.date.today() + datetime.timedelta(days=2))
+    )
+    assert not any(r.message_id == answer.id for r in feedback.list(config_id=uuid.uuid4()))
+
+
+def test_NFR_PRIV_02_retention_removes_old_rows_and_keeps_young_ones(corpus: Corpus) -> None:
+    conn = corpus.conn
+    old, young = uuid.uuid4(), uuid.uuid4()
+    for conversation, days in ((old, 31), (young, 5)):
+        conn.execute(
+            "INSERT INTO conversations (id, session_id, title) VALUES (%s, 's', 't')", (conversation,)
+        )
+        conn.execute(
+            "INSERT INTO messages (conversation_id, role, text) VALUES (%s, 'user'::message_role, 'q')",
+            (conversation,),
+        )
+        conn.execute(
+            "UPDATE conversations SET updated_at = now() - make_interval(days => %s) WHERE id = %s",
+            (days, conversation),
+        )
+    # feedback: 31 days (text goes), 91 days (row goes), 5 days (stays whole)
+    ids: dict[int, uuid.UUID] = {}
+    for days in (5, 31, 91):
+        row = conn.execute(
+            "INSERT INTO feedback (rating, comment, question_text, created_at) VALUES"
+            " ('down'::rating_value, 'c', 'q', now() - make_interval(days => %s)) RETURNING id",
+            (days,),
+        ).fetchone()
+        assert row is not None
+        ids[days] = row[0]
+    conn.execute(
+        "INSERT INTO login_attempts (ip_hash, attempted_at, success)"
+        " VALUES (%s, now() - interval '2 days', false)",
+        ("r" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO rate_limit_buckets (key, window_start, count) VALUES (%s, now() - interval '3 days', 1)",
+        (f"retention-{corpus.suffix}",),
+    )
+
+    counts = RetentionRepository(locked(conn)).run()
+
+    assert counts["conversations_deleted"] >= 1 and counts["feedback_deleted"] >= 1
+    assert counts["feedback_text_removed"] >= 1 and counts["login_attempts_deleted"] >= 1
+    assert counts["rate_limit_buckets_deleted"] >= 1
+    remaining = {
+        r[0]
+        for r in conn.execute("SELECT id FROM conversations WHERE id = ANY(%s)", ([old, young],)).fetchall()
+    }
+    assert remaining == {young}
+    kept = conn.execute(
+        "SELECT id, comment, question_text FROM feedback WHERE id = ANY(%s)", (list(ids.values()),)
+    ).fetchall()
+    by_id = {r[0]: r for r in kept}
+    assert ids[91] not in by_id  # the 90-day rule
+    assert by_id[ids[31]][1:] == (None, None)  # text removed after 30 days, rating kept
+    assert by_id[ids[5]][1:] == ("c", "q")
+
+
+def test_NFR_SEC_03_api_role_can_run_the_retention_rules(corpus: Corpus) -> None:
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")
+    counts = RetentionRepository(locked(corpus.conn)).run()
+    assert set(counts) == {name for name, _ in STATEMENTS}
+
+
+def test_FR_ADM_04_config_rows_can_be_inserted_activated_and_checked_for_embeddings(corpus: Corpus) -> None:
+    repo = ConfigRepository(locked(corpus.conn))
+    name = f"cfg-{corpus.suffix.lower()}"
+    repo.insert(name, 1, {"retrieval_mode": "hybrid"}, f"{name}.v1.yaml", "a" * 64)
+    repo.insert(name, 1, {"retrieval_mode": "vector"}, f"{name}.v1.yaml", "b" * 64)  # same version: ignored
+    repo.insert(name, 2, {"retrieval_mode": "fts"}, f"{name}.v2.yaml", "c" * 64)
+
+    rows = {r.key: r for r in repo.rows() if r.name == name}
+    assert set(rows) == {f"{name}.v1", f"{name}.v2"}
+    assert rows[f"{name}.v1"].settings == {"retrieval_mode": "hybrid"} and rows[f"{name}.v1"].eval_runs == 0
+
+    repo.activate(rows[f"{name}.v2"].id)
+    active = [r.key for r in repo.rows() if r.is_active]
+    assert active == [f"{name}.v2"]  # exactly one active, whatever was active before
+    repo.activate(rows[f"{name}.v1"].id)
+    assert [r.key for r in repo.rows() if r.is_active] == [f"{name}.v1"]
+
+
+def test_FR_ADM_04_embeddings_are_complete_only_when_every_chunk_has_a_vector(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    strategy = f"strat-{sfx.lower()}"
+    record = corpus.add_record(f"EMB-{sfx}", f"EMBMAKE{sfx}", "ALPHA")
+    repo = ConfigRepository(locked(corpus.conn))
+
+    assert repo.embeddings_complete(strategy, MODEL) is False  # no chunk at all: nothing to search
+    with_vector = corpus.add_chunk(record, "has a vector", basis(2), index=0, strategy=strategy)
+    assert repo.embeddings_complete(strategy, MODEL) is True
+    corpus.add_chunk(record, "has none", None, index=1, strategy=strategy)
+    assert repo.embeddings_complete(strategy, MODEL) is False
+    assert repo.embeddings_complete(strategy, "another-model") is False
+    assert with_vector
+
+
+def test_NFR_SEC_03_api_role_can_activate_configs_but_nothing_else_on_them(corpus: Corpus) -> None:
+    owner = ConfigRepository(locked(corpus.conn))
+    name = f"role-{corpus.suffix.lower()}"
+    owner.insert(name, 1, {}, f"{name}.v1.yaml", "d" * 64)
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")
+    repo = ConfigRepository(locked(corpus.conn))
+    target = next(r for r in repo.rows() if r.name == name)
+    repo.activate(target.id)
+    assert [r.key for r in repo.rows() if r.is_active] == [target.key]
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), corpus.conn.transaction():
+        corpus.conn.execute("UPDATE pipeline_configs SET settings = '{}'::jsonb WHERE id = %s", (target.id,))

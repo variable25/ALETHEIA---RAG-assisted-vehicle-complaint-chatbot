@@ -16,6 +16,7 @@ from aletheia_api.platform.errors import register_exception_handlers
 from aletheia_api.platform.logging import AccessLogMiddleware, configure_logging
 from aletheia_api.platform.readiness import ReadinessChecks
 from aletheia_api.platform.request_id import RequestIdMiddleware
+from aletheia_api.platform.security import BodyLimitMiddleware, SecurityHeadersMiddleware
 from aletheia_api.platform.settings import Settings, get_settings
 from aletheia_api.services.chat import ChatService
 from aletheia_api.services.container import close_resources, get_service
@@ -62,6 +63,8 @@ def create_app(
     # Last added = outermost: RequestIdMiddleware wraps AccessLogMiddleware, so every access log
     # line and every response (including the generic 500) carries the request ID.
     app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+    app.add_middleware(SecurityHeadersMiddleware, hsts=settings.session_cookie_secure)
     app.add_middleware(RequestIdMiddleware)
     register_exception_handlers(app)
 

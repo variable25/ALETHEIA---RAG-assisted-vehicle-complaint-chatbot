@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     trust_forwarded_for: bool = False
     # NFR-PRIV-02: the daily retention job runs inside the API unless it is run by a scheduler instead.
     retention_enabled: bool = True
+    # NFR-SEC-04/08: a request body above this is refused with 413 (a question is at most 1,000 characters).
+    max_body_bytes: int = 64 * 1024
 
     def database_dsn(self, **extra: str | int) -> str:
         """libpq-style conninfo for the ``aletheia_api`` role.
