@@ -533,8 +533,14 @@ def test_FR_ING_07_record_children_and_embedding_cascade_on_delete(owner: psycop
 
     owner.execute("DELETE FROM records WHERE id = 'recall:23V456000'")
 
-    for table in ("record_vehicles", "record_components", "chunks", "embeddings"):
-        assert owner.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    # Count only this record's rows: the development database may hold a real load.
+    for table in ("record_vehicles", "record_components", "chunks"):
+        assert owner.execute(
+            f"SELECT count(*) FROM {table} WHERE record_id = 'recall:23V456000'"
+        ).fetchone() == (0,)
+    assert owner.execute("SELECT count(*) FROM embeddings WHERE chunk_id = %s", (chunk[0],)).fetchone() == (
+        0,
+    )
 
 
 def test_NFR_PRIV_02_deleting_a_conversation_keeps_feedback(owner: psycopg.Connection) -> None:
@@ -620,7 +626,9 @@ def test_NFR_SEC_03_api_role_ingestion_runs_privileges(owner: psycopg.Connection
     assert _table_priv(owner, "aletheia_api", "ingestion_runs", "INSERT")
     assert not _table_priv(owner, "aletheia_api", "ingestion_runs", "UPDATE")
     assert not _table_priv(owner, "aletheia_api", "ingestion_runs", "DELETE")
-    assert _column_priv(owner, "aletheia_api", "ingestion_runs", "status", "UPDATE")
+    # D-33 (revision 0002): the API may only ask for a cancel; it cannot change the status itself.
+    assert _column_priv(owner, "aletheia_api", "ingestion_runs", "cancel_requested_at", "UPDATE")
+    assert not _column_priv(owner, "aletheia_api", "ingestion_runs", "status", "UPDATE")
     for column in ("finished_at", "counts", "error", "scope", "stage_timings", "tokens"):
         assert not _column_priv(owner, "aletheia_api", "ingestion_runs", column, "UPDATE"), column
 
@@ -687,3 +695,23 @@ def test_NFR_SEC_03_roles_cannot_create_objects_or_alter_schema(owner: psycopg.C
         assert row == (False,)
         row = owner.execute("SELECT has_schema_privilege(%s, 'public', 'USAGE')", (role,)).fetchone()
         assert row == (True,)
+
+
+def test_FR_ADM_02_cancel_requested_at_is_a_nullable_timestamptz_column(owner: psycopg.Connection) -> None:
+    row = owner.execute(
+        "SELECT data_type, is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'ingestion_runs' AND column_name = 'cancel_requested_at'"
+    ).fetchone()
+    assert row == ("timestamp with time zone", "YES")
+
+
+def test_FR_ADM_02_the_api_role_can_request_a_cancel_but_not_finish_a_run(owner: psycopg.Connection) -> None:
+    run_id = _insert_run(owner, "running")
+    owner.execute("SET LOCAL ROLE aletheia_api")
+    updated = owner.execute(
+        "UPDATE ingestion_runs SET cancel_requested_at = now() WHERE id = %s AND status = 'running'",
+        (run_id,),
+    )
+    assert updated.rowcount == 1
+    with pytest.raises(errors.InsufficientPrivilege):
+        owner.execute("UPDATE ingestion_runs SET status = 'cancelled' WHERE id = %s", (run_id,))

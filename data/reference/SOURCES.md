@@ -6,7 +6,7 @@ changes.
 
 | File | Purpose | SRS / decision | Version |
 |---|---|---|---|
-| `component_taxonomy_v1.json` | Maps NHTSA component strings to at most 20 taxonomy values plus "Other" | FR-ING-03 | `v1.1` (2026-12-02) |
+| `component_taxonomy_v1.json` | Maps NHTSA component strings to at most 20 taxonomy values plus "Other" | FR-ING-03 | `v1.2` (2026-12-02) |
 | `make_deny_list.txt` | Makes excluded from the load scope | FR-ING-04, D-08 | `v1.1` (2026-12-02) |
 | `make_aliases_v1.json` | Folds spelling variants of a make into one canonical make; display spellings (`BMW`, `McLaren`) | FR-ING-03 | `v1` (2026-12-02) |
 
@@ -49,6 +49,10 @@ v1.1 additions, each with its reason:
 
 About 10 % of the component references map to "Other" (13,675 of 133,491 in the in-scope records of
 the same files), almost all of them NHTSA's own `UNKNOWN OR OTHER` and `EQUIPMENT` strings.
+
+**v1.2 (first full load, all four files):** the ingestion report listed two unmapped strings in the
+older complaint files, `NONE` and `Other/Unknown` (a handful of records). Both now map to "Other" explicitly.
+Nothing else was unmapped across all 179,439 records, so v1.1's rules cover the real data.
 
 ### How mapping works
 - A raw string is upper-cased, whitespace-normalised and split on `:`.

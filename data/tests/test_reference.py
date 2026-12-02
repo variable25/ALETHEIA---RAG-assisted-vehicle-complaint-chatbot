@@ -143,7 +143,7 @@ def test_FR_ING_03_taxonomy_has_at_most_20_values_plus_other() -> None:
 
 
 def test_FR_ING_03_taxonomy_version_present() -> None:
-    assert load_component_taxonomy().version == "v1.1"
+    assert load_component_taxonomy().version == "v1.2"
 
 
 def test_FR_ING_03_every_rule_target_is_a_declared_taxonomy_value() -> None:

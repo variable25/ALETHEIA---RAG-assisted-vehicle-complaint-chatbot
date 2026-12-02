@@ -76,3 +76,9 @@ def test_FR_ING_04_v11_denies_non_car_makers_seen_in_the_real_files(make: str) -
 @pytest.mark.parametrize("make", CAR_MAKES_SEEN)
 def test_FR_ING_04_v11_keeps_passenger_car_and_light_truck_makers(make: str) -> None:
     assert not load_make_deny_list().is_denied_make(make)
+
+
+@pytest.mark.parametrize("raw", ["NONE", "Other/Unknown"])
+def test_FR_ING_03_v12_strings_seen_in_the_older_complaint_files_map_to_other(raw: str) -> None:
+    taxonomy = load_component_taxonomy()
+    assert taxonomy.map_component_strict(raw) == "Other"
