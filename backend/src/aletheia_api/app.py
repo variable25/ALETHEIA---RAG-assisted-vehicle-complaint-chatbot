@@ -2,25 +2,43 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from aletheia_api import __version__
-from aletheia_api.api.routes import health
+from aletheia_api.api.routes import chat, health
 from aletheia_api.platform.errors import register_exception_handlers
 from aletheia_api.platform.logging import AccessLogMiddleware, configure_logging
 from aletheia_api.platform.readiness import ReadinessChecks, default_checks
 from aletheia_api.platform.request_id import RequestIdMiddleware
 from aletheia_api.platform.settings import Settings, get_settings
+from aletheia_api.services.chat import ChatService
+from aletheia_api.services.container import close_resources
 
 
-def create_app(settings: Settings | None = None, readiness_checks: ReadinessChecks | None = None) -> FastAPI:
-    """Build the API. ``readiness_checks`` lets tests replace the real database/config/LLM checks."""
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    yield
+    close_resources(app)
+
+
+def create_app(
+    settings: Settings | None = None,
+    readiness_checks: ReadinessChecks | None = None,
+    chat_service: ChatService | None = None,
+) -> FastAPI:
+    """Build the API. Tests pass fake ``readiness_checks`` and a fake ``chat_service``."""
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.service_name)
 
     # /docs and /redoc are off: the contract is contracts/openapi.yaml, served as /openapi.json.
-    app = FastAPI(title="Aletheia API", version=__version__, docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="Aletheia API", version=__version__, docs_url=None, redoc_url=None, lifespan=_lifespan
+    )
     app.state.settings = settings
+    app.state.chat_service = chat_service  # None: built on first use (services/container.py)
     app.state.readiness_checks = (
         readiness_checks if readiness_checks is not None else default_checks(settings)
     )
@@ -32,4 +50,5 @@ def create_app(settings: Settings | None = None, readiness_checks: ReadinessChec
     register_exception_handlers(app)
 
     app.include_router(health.router, prefix="/v1")
+    app.include_router(chat.router, prefix="/v1")
     return app

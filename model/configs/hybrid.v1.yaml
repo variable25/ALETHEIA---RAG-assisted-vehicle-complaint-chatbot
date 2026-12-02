@@ -23,3 +23,9 @@ rerank_timeout_s: 2.0
 # PROVISIONAL: to be chosen from eval data, not guessed.
 relevance_threshold: 0.05
 similarity_threshold: 0.40    # without a reranker the best cosine similarity is compared with this
+
+# --- generation (FR-GEN-07) ---
+prompt_versions:
+  answer: v1
+temperature: 0.2
+max_answer_tokens: 600

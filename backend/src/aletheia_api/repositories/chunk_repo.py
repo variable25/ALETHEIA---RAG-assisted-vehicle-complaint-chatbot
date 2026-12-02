@@ -125,7 +125,7 @@ def format_halfvec(vector: Sequence[float]) -> str:
 
 
 @contextmanager
-def _translate_db_errors(operation: str) -> Iterator[None]:
+def translate_db_errors(operation: str) -> Iterator[None]:
     try:
         yield
     except psycopg.Error as exc:
@@ -149,7 +149,7 @@ class ChunkRepository:
 
     def allowed_exists(self, filters: Filters) -> bool:
         """True when at least one record passes the filters (UC-02 4a check)."""
-        with _translate_db_errors("allowed_exists"), self._connect() as conn:
+        with translate_db_errors("allowed_exists"), self._connect() as conn:
             if filters.is_empty:
                 row = conn.execute(_EXISTS_ALL).fetchone()
             else:
@@ -159,7 +159,7 @@ class ChunkRepository:
 
     def count_allowed_records(self, filters: Filters) -> int:
         """Number of records that pass the filters (the refusal reports it as ``records_searched``)."""
-        with _translate_db_errors("count_allowed_records"), self._connect() as conn:
+        with translate_db_errors("count_allowed_records"), self._connect() as conn:
             if filters.is_empty:
                 row = conn.execute(_COUNT_ALL).fetchone()
             else:
@@ -195,7 +195,7 @@ class ChunkRepository:
             params.update(_filter_params(filters))
         # set_config(..., true) is SET LOCAL as a function, so the values can be bound parameters.
         settings = {"ef_search": str(int(ef_search)), "max_scan_tuples": str(int(max_scan_tuples))}
-        with _translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
+        with translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
             conn.execute(_SET_HNSW, settings)
             rows = conn.execute(query, params).fetchall()
         return [
@@ -231,7 +231,7 @@ class ChunkRepository:
                 in_allowed=_IN_ALLOWED,
             )
             params.update(_filter_params(filters))
-        with _translate_db_errors("fulltext_search"), self._connect() as conn:
+        with translate_db_errors("fulltext_search"), self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [
             ScoredChunk(
@@ -264,7 +264,7 @@ class ChunkRepository:
                 in_allowed=_IN_ALLOWED,
             )
             params.update(_filter_params(filters))
-        with _translate_db_errors("find_by_source_id"), self._connect() as conn:
+        with translate_db_errors("find_by_source_id"), self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
         return [
             ScoredChunk(
