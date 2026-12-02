@@ -29,6 +29,13 @@ def good_checks() -> ReadinessChecks:
     return {"database": ok_check, "config": skipped_check, "llm": skipped_check}
 
 
+@pytest.fixture(autouse=True)
+def _isolated_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settings read the process environment; CI sets some of these variables, so clear them."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
 @pytest.fixture
 def settings() -> Settings:
     return Settings(_env_file=None, log_level="INFO")  # type: ignore[call-arg]
