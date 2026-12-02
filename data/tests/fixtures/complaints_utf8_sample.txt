@@ -1,0 +1,2 @@
+3000001	12000001	Example Motor Co	BMW	X5	2023	N		N	0	0	STEERING	SPRINGFIELD	OH	TESTVIN0001	20250102	20250102			The steering wheel didn’t respond – it felt loose.	IVOQ	N		N	N	N																				V		N	N		
+3000002	12000001	Example Motor Co	BMW	X5	2023	N		N	0	0	SUSPENSION	SPRINGFIELD	OH	TESTVIN0001	20250102	20250102			The steering wheel didn’t respond – it felt loose.	IVOQ	N		N	N	N																				V		N	N		
