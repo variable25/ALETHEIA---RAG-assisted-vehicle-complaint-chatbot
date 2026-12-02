@@ -533,8 +533,14 @@ def test_FR_ING_07_record_children_and_embedding_cascade_on_delete(owner: psycop
 
     owner.execute("DELETE FROM records WHERE id = 'recall:23V456000'")
 
-    for table in ("record_vehicles", "record_components", "chunks", "embeddings"):
-        assert owner.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    # Count only this record's rows: the development database may hold a real load.
+    for table in ("record_vehicles", "record_components", "chunks"):
+        assert owner.execute(
+            f"SELECT count(*) FROM {table} WHERE record_id = 'recall:23V456000'"
+        ).fetchone() == (0,)
+    assert owner.execute("SELECT count(*) FROM embeddings WHERE chunk_id = %s", (chunk[0],)).fetchone() == (
+        0,
+    )
 
 
 def test_NFR_PRIV_02_deleting_a_conversation_keeps_feedback(owner: psycopg.Connection) -> None:

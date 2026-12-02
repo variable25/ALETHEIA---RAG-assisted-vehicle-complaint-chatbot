@@ -146,6 +146,12 @@ def test_FR_ING_01_unchanged_files_end_the_run_as_no_change_without_loading(
         )
     assert second.status == "no_change"
     assert second.upsert.records == 0
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        forced = run_pipeline(
+            conn, sources=sources, embedder=FakeEmbedder(), client=client, force=True, log=lambda _m: None
+        )
+    assert forced.status == "success"
+    assert forced.upsert.unchanged == records
     assert conn.execute(text("SELECT count(*) FROM records")).scalar_one() == records
     status = conn.execute(
         text("SELECT status::text FROM ingestion_runs WHERE id = :id"), {"id": second.run_id}
@@ -196,8 +202,6 @@ def test_FR_ING_08_a_plan_without_an_index_is_detected() -> None:
 @pytest.mark.integration
 def test_FR_ING_08_filtered_queries_use_the_hnsw_and_full_text_indexes(conn: Connection) -> None:
     _no_active_run(conn)
-    if conn.execute(text("SELECT count(*) FROM records")).scalar_one():
-        pytest.skip("the database already holds records; this test loads the sample into an empty one")
     seed(conn, embedder=FakeEmbedder())
     analyze(conn)
     # The sample is small, so the planner may prefer a scan; switch it off to prove the index can serve

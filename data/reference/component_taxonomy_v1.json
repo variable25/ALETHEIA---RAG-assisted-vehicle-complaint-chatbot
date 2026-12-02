@@ -1,5 +1,5 @@
 {
-  "version": "v1.1",
+  "version": "v1.2",
   "other_value": "Other",
   "values": [
     "Airbags",
@@ -93,6 +93,8 @@
     {"prefix": "UNKNOWN OR OTHER", "value": "Other"},
     {"prefix": "OTHER", "value": "Other"},
     {"prefix": "OTHER/I AM NOT SURE", "value": "Other"},
+    {"prefix": "OTHER/UNKNOWN", "value": "Other"},
+    {"prefix": "NONE", "value": "Other"},
     {"prefix": "EQUIPMENT ADAPTIVE/MOBILITY", "value": "Other"},
     {"prefix": "FIRERELATED", "value": "Other"},
     {"prefix": "ROLLOVER", "value": "Other"}

@@ -56,12 +56,30 @@ def engine() -> Iterator[Engine]:
         engine.dispose()
 
 
+_EMPTY_TABLES = (
+    "records, record_vehicles, record_components, chunks, embeddings, "
+    "ingestion_runs, raw_files, rejected_rows"
+)
+
+
 @pytest.fixture
 def conn(engine: Engine) -> Iterator[Connection]:
-    """A connection in a transaction that is always rolled back."""
+    """A connection in a transaction that is always rolled back, with the load tables emptied inside it.
+
+    The development database may hold a real load, and these tests count rows and reuse real record IDs, so
+    each test starts from empty tables. ``TRUNCATE`` is transactional in PostgreSQL: the rollback at the end
+    brings every row back. It takes a short exclusive lock; when a real ingestion run holds the tables the
+    test is skipped instead of waiting.
+    """
     with engine.connect() as connection:
         transaction = connection.begin()
         try:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
+            try:
+                connection.exec_driver_sql(f"TRUNCATE {_EMPTY_TABLES} CASCADE")
+            except (DBAPIError, SQLAlchemyError) as exc:
+                pytest.skip(f"the load tables are in use (a real run?): {type(exc).__name__}")
+            connection.exec_driver_sql("SET LOCAL lock_timeout = 0")
             yield connection
         finally:
             transaction.rollback()
