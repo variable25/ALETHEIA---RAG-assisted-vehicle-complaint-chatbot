@@ -133,7 +133,7 @@ def test_FR_RET_01_filter_is_inside_both_searches() -> None:
     repo.fulltext_search("brake", Filters(make="FORD"), 50, "default-v1")
 
     vector_sql = conn.executed[1][0]
-    fts_sql = conn.executed[2][0]
+    fts_sql = conn.executed[3][0]  # [2] is the exact-scan fallback of the empty fake result
     # D-33: the vector query uses a correlated EXISTS (so the HNSW index stays in use) and no allowed CTE.
     assert "AND EXISTS (" in vector_sql and "v.record_id = ch.record_id" in vector_sql
     assert "allowed" not in vector_sql

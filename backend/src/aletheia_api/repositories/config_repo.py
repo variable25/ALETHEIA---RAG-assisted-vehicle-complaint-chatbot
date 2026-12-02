@@ -19,7 +19,9 @@ from aletheia_api.repositories.chunk_repo import ConnectionFactory, translate_db
 _ROWS = sql.SQL(
     """SELECT c.id, c.name, c.version, c.settings, c.file_path, c.file_sha256, c.is_active,
               coalesce(u.eval_runs, 0)
-       FROM pipeline_configs c LEFT JOIN config_usage u ON u.id = c.id
+       FROM pipeline_configs c
+       LEFT JOIN (SELECT config_id, count(*) AS eval_runs FROM eval_runs GROUP BY config_id) u
+              ON u.config_id = c.id
        ORDER BY c.name, c.version"""
 )
 _INSERT = sql.SQL(
