@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from aletheia_api import __version__
-from aletheia_api.api.routes import admin, chat, conversations, health
+from aletheia_api.api.routes import admin, chat, conversations, feedback, health
 from aletheia_api.platform.errors import register_exception_handlers
 from aletheia_api.platform.logging import AccessLogMiddleware, configure_logging
 from aletheia_api.platform.readiness import ReadinessChecks, default_checks
@@ -57,5 +57,6 @@ def create_app(
     app.include_router(health.router, prefix="/v1")
     app.include_router(chat.router, prefix="/v1")
     app.include_router(conversations.router, prefix="/v1")
+    app.include_router(feedback.router, prefix="/v1")
     app.include_router(admin.router, prefix="/v1")
     return app

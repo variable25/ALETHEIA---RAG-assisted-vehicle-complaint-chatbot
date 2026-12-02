@@ -19,6 +19,9 @@ _HIT = sql.SQL(
        RETURNING count"""
 )
 _COST_TODAY = sql.SQL("SELECT cost_eur FROM llm_costs_daily WHERE day = %(day)s")
+_COST_RECENT = sql.SQL(
+    "SELECT day, cost_eur, calls FROM llm_costs_daily WHERE day > %(since)s ORDER BY day DESC"
+)
 _COST_ADD = sql.SQL(
     """INSERT INTO llm_costs_daily (day, cost_eur, calls) VALUES (%(day)s, %(cost)s, %(calls)s)
        ON CONFLICT (day) DO UPDATE SET cost_eur = llm_costs_daily.cost_eur + EXCLUDED.cost_eur,
@@ -52,6 +55,13 @@ class CostRepository:
         with translate_db_errors("cost_on"), self._connect() as conn:
             row = conn.execute(_COST_TODAY, {"day": day}).fetchone()
         return Decimal(row[0]) if row else Decimal(0)
+
+    def recent(self, days: int) -> list[tuple[datetime.date, Decimal, int]]:
+        """Daily totals of the last ``days`` days, newest first (the dashboard on /admin)."""
+        since = datetime.datetime.now(datetime.UTC).date() - datetime.timedelta(days=days)
+        with translate_db_errors("cost_recent"), self._connect() as conn:
+            rows = conn.execute(_COST_RECENT, {"since": since}).fetchall()
+        return [(r[0], Decimal(r[1]), int(r[2])) for r in rows]
 
     def add(self, day: datetime.date, cost: Decimal, calls: int = 1) -> None:
         with translate_db_errors("cost_add"), self._connect() as conn:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
-from aletheia_model import BgeM3Embedder, LLMClient, OllamaChat
+from aletheia_model import BgeM3Embedder, LLMClient, NoopTracer, OllamaChat
 from fastapi import FastAPI
 
 from aletheia_api.generation.answer import AnswerGenerator
@@ -24,14 +24,18 @@ from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
+from aletheia_api.repositories.config_repo import ConfigRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.feedback_repo import FeedbackRepository
 from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
 from aletheia_api.services.chat import ChatService
+from aletheia_api.services.configs import ConfigRegistry
 from aletheia_api.services.conversations import ConversationsService
+from aletheia_api.services.feedback import FeedbackService
 
 
 @dataclass
@@ -49,11 +53,13 @@ def build_resources(settings: Settings) -> Resources:
     chunks = ChunkRepository(pool.connection)
     records = RecordRepository(pool.connection)
     conversations = ConversationRepository(pool.connection)
+    registry = ConfigRegistry(ConfigRepository(pool.connection), settings.config_dir, settings.active_config)
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
     reranker = create_reranker(config.retrieval.model_copy(update={"reranker_on": True}))
     llm = LLMClient(chat=OllamaChat(), embedder=BgeM3Embedder(), reranker=reranker)
     prompts = PromptStore(settings.prompts_dir)
+    tracer = NoopTracer()  # BE-03 replaces this with the Langfuse tracer
     services: dict[str, Any] = {
         "chat": ChatService(
             retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
@@ -61,7 +67,7 @@ def build_resources(settings: Settings) -> Resources:
             records=records,
             generator=AnswerGenerator(llm),
             prompts=prompts,
-            config=lambda: config,
+            config=registry.active,
             count_records=chunks.count_allowed_records,
             coverage=CoverageCache(records.get_coverage).get,
             translator=QuestionTranslator(llm, prompts),
@@ -83,6 +89,13 @@ def build_resources(settings: Settings) -> Resources:
             ip_per_day=settings.rate_limit_ip_per_day,
         ),
         "conversations": ConversationsService(conversations, records, chunks),
+        "configs": registry,
+        "feedback": FeedbackService(
+            FeedbackRepository(pool.connection),
+            CostRepository(pool.connection),
+            tracer,
+            settings.daily_spend_cap_eur,
+        ),
     }
     return Resources(pool=pool, services=services)
 
@@ -101,6 +114,14 @@ def get_service(app: FastAPI, name: str) -> Any:
 
 def get_chat_service(app: FastAPI) -> ChatService:
     return cast(ChatService, get_service(app, "chat"))
+
+
+def get_config_registry(app: FastAPI) -> ConfigRegistry:
+    return cast(ConfigRegistry, get_service(app, "configs"))
+
+
+def get_feedback_service(app: FastAPI) -> FeedbackService:
+    return cast(FeedbackService, get_service(app, "feedback"))
 
 
 def get_admin_auth(app: FastAPI) -> AdminAuth:

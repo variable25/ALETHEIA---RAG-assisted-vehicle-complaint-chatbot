@@ -251,7 +251,9 @@ class ChatService:
         self, request: ChatRequest, trace_id: str, session_id: str = ""
     ) -> AsyncGenerator[SseEvent, None]:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
-        cfg = self._config()  # fixed at the start: a later activation does not change a running answer
+        cfg = await asyncio.to_thread(
+            self._config
+        )  # fixed at the start: a later activation does not change a running answer
         filters = request.filters or Filters()
         conversation_id = request.conversation_id or uuid.uuid4()
         message_id = uuid.uuid4()

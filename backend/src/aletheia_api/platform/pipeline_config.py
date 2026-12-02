@@ -69,6 +69,12 @@ def parse_config_file(path: Path) -> ConfigFile:
     return ConfigFile(config, data, hashlib.sha256(content).hexdigest(), path)
 
 
+def config_from_settings(name: str, version: int, settings: dict[str, Any]) -> PipelineConfig:
+    """Rebuild a config from the settings stored in the database (file content minus name and version)."""
+    data = {**settings, "name": name, "version": version}
+    return PipelineConfig.model_validate({**data, "retrieval": RetrievalSettings.model_validate(data)})
+
+
 def load_pipeline_config(config_id: str, directory: str | Path) -> PipelineConfig:
     """Load ``<directory>/<config_id>.yaml`` (e.g. ``hybrid-rerank.v1``)."""
     return parse_config_file(Path(directory) / f"{config_id}.yaml").config
