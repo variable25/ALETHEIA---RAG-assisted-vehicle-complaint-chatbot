@@ -377,6 +377,22 @@ components:
         eval_runs: { type: integer }
         settings: { type: object, additionalProperties: true }
 
+    CostSummary:
+      type: object
+      required: [day, cost_eur, calls]
+      properties:
+        day: { type: string, format: date }
+        cost_eur: { type: number }
+        calls: { type: integer, minimum: 0 }
+    Costs:
+      type: object
+      required: [today, cap_eur, remaining_eur, cap_reached, days]
+      properties:
+        today: { $ref: '#/components/schemas/CostSummary' }
+        cap_eur: { type: number, description: Daily spend cap (NFR-SEC-08) }
+        remaining_eur: { type: number }
+        cap_reached: { type: boolean }
+        days: { type: array, items: { $ref: '#/components/schemas/CostSummary' }, description: Daily totals }
     EvalRunRequest:
       type: object
       required: [config_id, test_set_version]
@@ -658,7 +674,7 @@ paths:
       summary: Daily cost totals and today's spend vs the cap (FR-OBS-02, NFR-SEC-08)
       security: [{ adminCookie: [] }]
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Costs' } } } }
 
   /v1/health:
     get:
