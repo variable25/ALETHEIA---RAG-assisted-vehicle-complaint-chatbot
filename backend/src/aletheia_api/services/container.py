@@ -19,13 +19,14 @@ from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import CoverageCache
 from aletheia_api.generation.rewrite import FollowUpRewriter
 from aletheia_api.generation.translate import QuestionTranslator
+from aletheia_api.platform.admin_auth import AdminAuth
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
-from aletheia_api.repositories.limits_repo import CostRepository, RateLimitRepository
+from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
@@ -68,6 +69,13 @@ def build_resources(settings: Settings) -> Resources:
             conversations=conversations,
             spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
         ),
+        "admin_auth": AdminAuth(
+            LoginAttemptRepository(pool.connection),
+            username=settings.admin_username,
+            password_hash=settings.admin_password_hash.get_secret_value(),
+            secret=settings.session_secret.get_secret_value(),
+            secure_cookie=settings.session_cookie_secure,
+        ),
         "rate_limiter": RateLimiter(
             RateLimitRepository(pool.connection),
             secret=settings.session_secret.get_secret_value(),
@@ -93,6 +101,10 @@ def get_service(app: FastAPI, name: str) -> Any:
 
 def get_chat_service(app: FastAPI) -> ChatService:
     return cast(ChatService, get_service(app, "chat"))
+
+
+def get_admin_auth(app: FastAPI) -> AdminAuth:
+    return cast(AdminAuth, get_service(app, "admin_auth"))
 
 
 def get_rate_limiter(app: FastAPI) -> RateLimiter:

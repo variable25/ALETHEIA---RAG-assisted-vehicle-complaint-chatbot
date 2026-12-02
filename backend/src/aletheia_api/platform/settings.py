@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     config_dir: str = "model/configs"
     prompts_dir: str = "model/prompts"
     session_secret: SecretStr = SecretStr("")
+    # FR-ADM-01: one admin account from the environment; the password only as an argon2 hash.
+    admin_username: str = "admin"
+    admin_password_hash: SecretStr = SecretStr("")
     # NFR-PRIV-01: the session cookie is Secure. Browsers accept it on http://localhost too.
     session_cookie_secure: bool = True
     # NFR-AVL-04 and NFR-SEC-08. A cap of 0 or less stops all answering.

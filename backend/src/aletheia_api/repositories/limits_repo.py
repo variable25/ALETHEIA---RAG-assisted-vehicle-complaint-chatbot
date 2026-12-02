@@ -25,6 +25,13 @@ _COST_ADD = sql.SQL(
                                       calls = llm_costs_daily.calls + EXCLUDED.calls"""
 )
 
+_FAILURES = sql.SQL(
+    """SELECT attempted_at FROM login_attempts
+       WHERE ip_hash = %(ip_hash)s AND NOT success AND attempted_at >= %(since)s
+       ORDER BY attempted_at DESC LIMIT 20"""
+)
+_ATTEMPT = sql.SQL("INSERT INTO login_attempts (ip_hash, success) VALUES (%(ip_hash)s, %(success)s)")
+
 
 class RateLimitRepository:
     def __init__(self, connect: ConnectionFactory) -> None:
@@ -49,3 +56,20 @@ class CostRepository:
     def add(self, day: datetime.date, cost: Decimal, calls: int = 1) -> None:
         with translate_db_errors("cost_add"), self._connect() as conn:
             conn.execute(_COST_ADD, {"day": day, "cost": cost, "calls": calls})
+
+
+class LoginAttemptRepository:
+    """Admin sign-in attempts per hashed IP (``login_attempts``, deleted after a day)."""
+
+    def __init__(self, connect: ConnectionFactory) -> None:
+        self._connect = connect
+
+    def failures_since(self, ip_hash: str, since: datetime.datetime) -> list[datetime.datetime]:
+        """Failed attempts since ``since``, newest first."""
+        with translate_db_errors("login_failures"), self._connect() as conn:
+            rows = conn.execute(_FAILURES, {"ip_hash": ip_hash, "since": since}).fetchall()
+        return [row[0] for row in rows]
+
+    def record(self, ip_hash: str, success: bool) -> None:
+        with translate_db_errors("login_record"), self._connect() as conn:
+            conn.execute(_ATTEMPT, {"ip_hash": ip_hash, "success": success})

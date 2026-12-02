@@ -31,7 +31,7 @@ from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
 from aletheia_api.repositories.conversation_repo import ConversationRepository, StoredMessage
 from aletheia_api.repositories.db import create_pool
-from aletheia_api.repositories.limits_repo import CostRepository, RateLimitRepository
+from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.models import (
@@ -848,3 +848,46 @@ def test_NFR_SEC_03_api_role_can_write_counters_and_costs(corpus: Corpus) -> Non
     assert limits.hit(f"ip:role-{corpus.suffix}:day", window) == 1
     costs.add(datetime.date(2031, 1, 15), Decimal("0.5"), 1)
     assert costs.cost_on(datetime.date(2031, 1, 15)) == Decimal("0.5")
+
+
+# --- BE-15: admin login attempts ----------------------------------------------------------------
+
+
+def test_FR_ADM_01_failed_attempts_are_listed_newest_first_and_only_failures_since_the_cutoff(
+    corpus: Corpus,
+) -> None:
+    repo = LoginAttemptRepository(locked(corpus.conn))
+    ip_hash = f"{corpus.suffix}".ljust(64, "a")
+    other = f"{corpus.suffix}".ljust(64, "b")
+    for success, minutes_ago, ip in [
+        (False, 20, ip_hash),
+        (False, 5, ip_hash),
+        (True, 4, ip_hash),
+        (False, 2, ip_hash),
+        (False, 1, other),
+    ]:
+        repo.record(ip, success)
+        corpus.conn.execute(
+            "UPDATE login_attempts SET attempted_at = now() - make_interval(mins => %s) "
+            "WHERE ctid = (SELECT ctid FROM login_attempts WHERE ip_hash = %s"
+            " ORDER BY attempted_at DESC LIMIT 1)",
+            (minutes_ago, ip),
+        )
+
+    since = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=15)
+    failures = repo.failures_since(ip_hash, since)
+
+    assert len(failures) == 2  # the 5- and 2-minute-old failures; not the success, not the 20-minute one
+    assert failures[0] > failures[1]  # newest first
+    assert len(repo.failures_since(other, since)) == 1
+
+
+def test_NFR_SEC_03_api_role_can_record_and_read_login_attempts(corpus: Corpus) -> None:
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")
+    repo = LoginAttemptRepository(locked(corpus.conn))
+    ip_hash = f"{corpus.suffix}".ljust(64, "c")
+    repo.record(ip_hash, False)
+    assert (
+        len(repo.failures_since(ip_hash, datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)))
+        == 1
+    )
