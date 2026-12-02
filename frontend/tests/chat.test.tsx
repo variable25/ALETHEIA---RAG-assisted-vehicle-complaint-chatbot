@@ -147,4 +147,16 @@ describe("FR-UI-01 sources panel rules (D-15)", () => {
     expect(screen.queryByRole("button", { name: /Source 7/ })).toBeNull();
     expect(screen.getAllByText(/unknown \[7\]/).length).toBeGreaterThan(0);
   });
+  it("FR_UI_08 shows the refusal sentence once even when the backend text repeats the heading", async () => {
+    script([
+      meta,
+      { event: "token", data: { text: "I can't answer that from the data. The data covers cars only." } },
+      { event: "sources", data: { cited: [], also_retrieved: [], no_sources: { records_searched: 179439 } } },
+      { event: "done", data: { answer_type: "refusal", flags: [] } },
+    ]);
+    await ask("pizza");
+    await screen.findByText("The data covers cars only.");
+    expect(screen.getAllByText(/can.t answer that from the data/)).toHaveLength(2); // heading + sr-only live region
+    expect(screen.getByText("179,439")).toBeInTheDocument();
+  });
 });

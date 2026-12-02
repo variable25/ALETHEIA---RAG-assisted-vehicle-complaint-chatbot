@@ -201,7 +201,7 @@ export function SourcesPanel({
   onBack: () => void;
   onAsk?: (question: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const none = sources.no_sources;
   const refusal = sources.cited.length === 0;
   return (
@@ -231,7 +231,7 @@ export function SourcesPanel({
           <p className="mt-1 text-[13px] text-slate">{t("sources.noneText")}</p>
           {none && (
             <dl className="mt-3 space-y-1 text-[12px]">
-              {none.records_searched !== undefined && <Row label={t("sources.searched")} value={String(none.records_searched)} />}
+              {none.records_searched !== undefined && <Row label={t("sources.searched")} value={none.records_searched.toLocaleString(language === "de" ? "de-DE" : "en-GB")} />}
               {none.best_score !== undefined && (
                 <Row label={t("sources.bestScore")} value={`${none.best_score.toFixed(2)} / ${(none.threshold ?? 0).toFixed(2)}`} mono />
               )}

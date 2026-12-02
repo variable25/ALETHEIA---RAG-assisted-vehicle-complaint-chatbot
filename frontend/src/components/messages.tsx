@@ -192,6 +192,9 @@ export function AssistantMessage({
     .join(" · ");
   const refusal = message.answerType === "refusal";
   const suggestions = message.sources?.no_sources?.suggestions ?? [];
+  // the backend text starts with the same sentence as the heading; show it once
+  const heading = t("refusal.heading");
+  const refusalBody = message.text.startsWith(heading) ? message.text.slice(heading.length).trim() : message.text;
 
   return (
     <div className="flex gap-3">
@@ -211,7 +214,7 @@ export function AssistantMessage({
         {refusal ? (
           <div className="space-y-2">
             <h3 className="font-serif text-[24px] leading-7">{t("refusal.heading")}</h3>
-            {message.text && <p className="text-slate">{message.text}</p>}
+            {refusalBody && <p className="text-slate">{refusalBody}</p>}
             {suggestions.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[13px] text-slate">{t("refusal.instead")}</div>

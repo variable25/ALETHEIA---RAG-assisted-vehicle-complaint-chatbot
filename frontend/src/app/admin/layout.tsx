@@ -11,7 +11,7 @@ import { useI18n } from "@/lib/i18n";
 const NAV = [
   { href: "/admin", key: "admin.nav.ingestion", icon: Database },
   { href: "/admin/configs", key: "admin.nav.configs", icon: Layers },
-  { href: "/eval", key: "admin.nav.eval", icon: Gauge },
+  { href: "/admin/eval", key: "admin.nav.eval", icon: Gauge },
   { href: "/admin/feedback", key: "admin.nav.feedback", icon: MessageSquare },
   { href: "/admin/costs", key: "admin.nav.cost", icon: Coins },
 ] as const;
