@@ -9,7 +9,7 @@ import re
 
 from .enums import RecordType
 
-_CAMPAIGN_CORE = r"[0-9]{2}[A-Za-z][0-9]{6}"
+_CAMPAIGN_CORE = r"[0-9]{2}[A-Za-z][0-9]{2}[0-9A-Za-z][0-9]{3}"
 _CAMPAIGN_FULL = re.compile(_CAMPAIGN_CORE)
 # A campaign number inside free text must not be glued to other letters or digits.
 _CAMPAIGN_IN_TEXT = re.compile(rf"(?<![A-Za-z0-9])({_CAMPAIGN_CORE})(?![A-Za-z0-9])")
@@ -17,7 +17,8 @@ _ODI_FULL = re.compile(r"[0-9]{1,12}")
 
 
 def is_campaign_number(text: str) -> bool:
-    """Return True for an NHTSA campaign number such as ``23V456000`` (2 digits, 1 letter, 6 digits).
+    """Return True for an NHTSA campaign number such as ``23V456000`` (2 digits, 1 letter, 6 digits; the fifth
+    sequence character can be a letter, as in ``21V00B000``).
 
     Case-insensitive; surrounding whitespace is ignored.
     """

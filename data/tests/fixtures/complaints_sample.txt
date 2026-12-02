@@ -1,0 +1,20 @@
+2000001	11000001	Example Motor Co	FORD	F-150	2021	N		Y	1	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			  The engine stalled at 40 mph on the highway and would not restart.  	IVOQ	N		N	N	N																				V		N	N		
+2000002	11000001	Example Motor Co	FORD	F-150	2021	N	20210315	Y	1	0	ELECTRICAL SYSTEM	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			The engine stalled at 40 mph on the highway and would not restart.	IVOQ	N		N	N	N																				V		N	N		
+2000003	11000001	Example Motor Co	FORD	F-150	2021	N		Y	1	0	POWER TRAIN	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			The engine stalled at 40 mph on the highway and would not restart. (edited)	IVOQ	N		N	N	N																				V		N	N		
+2000004	11000001	Example Motor Co	FORD	F-150	2021	N		Y	1	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			The engine stalled at 40 mph on the highway and would not restart.	IVOQ	N		N	N	N																				V		N	N		
+2000005	11000002	Example Motor Co	TESLA	MODEL 3	2022	Y		N	0	0	AIR BAGS:FRONTAL:DRIVER SIDE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Das Fahrzeug fuhr über eine Brücke &amp; der Airbag löste nicht aus.   Extra   spaces&#8195;here. Café	IVOQ	N		N	N	N																				V		N	N		
+2000006	11000003	Example Motor Co	TOYOTA	CAMRY	2020	N	20200710	N	0	0	SERVICE BRAKES, HYDRAULIC	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			"The brakes failed" he said; the tire read "P215/55R17" and the gap was 12" wide.	IVOQ	N		N	N	N																				V		N	N		
+2000007	11000004	Example Motor Co	HONDA	CIVIC	2021	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Row with only 50 fields.	IVOQ	N		N	N	N																				V		N	N	
+2000008	11000005	Example Motor Co	HONDA	CIVIC	2021	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Row with 52 fields.	IVOQ	N		N	N	N																				V		N	N			
+2000009	11000006	Example Motor Co	HONDA	CIVIC	20X1	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Model year is not a number.	IVOQ	N		N	N	N																				V		N	N		
+2000010	11000007	Example Motor Co	HONDA	ACCORD	9999	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Model year unknown.	IVOQ	N		N	N	N																				V		N	N		
+2000011	11000008	Example Motor Co	HONDA	ACCORD		N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Model year missing.	IVOQ	N		N	N	N																				V		N	N		
+2000012	11000009	Example Motor Co	HONDA	FIT	2020	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			   	IVOQ	N		N	N	N																				V		N	N		
+2000013	11000010	Example Motor Co	GOODYEAR	ASSURANCE	2020	N		N	0	0	TIRES	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			A tire tread separated.	IVOQ	N		N	N	N																				T		N	N		
+2000014	ABC123	Example Motor Co	HONDA	FIT	2020	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			ODI number is not numeric.	IVOQ	N		N	N	N																				V		N	N		
+
+2000015	11000011	Example Motor Co	HONDA	FIT	2020	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20211345	20211345			Complaint date is not a date.	IVOQ	N		N	N	N																				V		N	N		
+2000016	11000012	Example Motor Co	FORD	F-150	2020	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Two vehicles on one complaint.	IVOQ	N		N	N	N																				V		N	N		
+2000017	11000012	Example Motor Co	FORD	RANGER	2020	N		N	0	0	STEERING	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Two vehicles on one complaint.	IVOQ	N		N	N	N																				V		N	N		
+2000018	11000012	Example Motor Co	Ford	f-150	2020	N		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Two vehicles on one complaint.	IVOQ	N		N	N	N																				V		N	N		
+2000019	11000013	Example Motor Co	FORD	MUSTANG	2022	X		N	0	0	ENGINE	SPRINGFIELD	OH	TESTVIN0001	20210405	20210405			Crash flag is not Y or N.	IVOQ	N		N	N	N																				V		N	N		
