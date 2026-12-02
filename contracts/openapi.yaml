@@ -586,7 +586,7 @@ paths:
       security: [{ adminCookie: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        '202': { description: Cancellation requested; run ends as partial }
+        '202': { description: "Cancellation requested (sets cancel_requested_at). The job stops between batches and ends the run as partial if records were written, otherwise cancelled." }
         '409': { $ref: '#/components/responses/Error' }
 
   /v1/admin/configs:
