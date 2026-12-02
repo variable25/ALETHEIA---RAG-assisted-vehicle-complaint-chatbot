@@ -198,5 +198,8 @@
   "table.trace": "Trace",
   "chat.conversation": "Unterhaltung",
   "a11y.skip": "Zum Hauptinhalt springen",
-  "sources.citedAs": "Zitiert als [{n}] in der Antwort"
+  "sources.citedAs": "Zitiert als [{n}] in der Antwort",
+  "costs.calls": "{n} Modellaufrufe heute",
+  "costs.remaining": "noch €{n}",
+  "costs.capReached": "Das Tageslimit ist erreicht: neue Fragen sind pausiert."
 }

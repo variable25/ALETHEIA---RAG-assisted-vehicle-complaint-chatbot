@@ -198,5 +198,8 @@
   "table.trace": "Trace",
   "chat.conversation": "Conversation",
   "a11y.skip": "Skip to main content",
-  "sources.citedAs": "Cited as [{n}] in the answer"
+  "sources.citedAs": "Cited as [{n}] in the answer",
+  "costs.calls": "{n} model calls today",
+  "costs.remaining": "€{n} left",
+  "costs.capReached": "The daily cap is reached: new questions are paused."
 }

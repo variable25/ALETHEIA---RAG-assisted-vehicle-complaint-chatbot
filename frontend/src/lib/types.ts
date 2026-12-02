@@ -231,9 +231,16 @@ export interface EvalRun {
   metrics?: EvalMetrics;
 }
 
-// GET /v1/admin/costs is an open object in the contract; these are the fields the page reads.
+// GET /v1/admin/costs (shape pinned by the lead).
+export interface CostSummary {
+  day: string;
+  cost_eur: number;
+  calls: number;
+}
 export interface CostsResponse {
-  today_eur?: number;
-  cap_eur?: number;
-  daily?: { date: string; cost_eur: number }[];
+  today: CostSummary;
+  cap_eur: number;
+  remaining_eur: number;
+  cap_reached: boolean;
+  days: CostSummary[];
 }
