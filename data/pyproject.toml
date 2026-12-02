@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 aletheia-ingest = "aletheia_data.ingestion.cli:main"
+aletheia-seed = "aletheia_data.ingestion.seed:main"
 
 [build-system]
 requires = ["hatchling"]

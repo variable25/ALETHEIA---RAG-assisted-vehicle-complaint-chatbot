@@ -107,11 +107,12 @@ class EmbeddingResult:
         return len(self.failed_chunk_ids)
 
 
-def default_embedder() -> Embedder:
-    """The BGE-M3 embedder as ingestion needs it (GPU when available, long enough ``max_length``)."""
+def default_embedder(device: str | None = None) -> Embedder:
+    """The BGE-M3 embedder as ingestion needs it (``device`` None = EMBEDDING_DEVICE or auto, and a long
+    enough ``max_length``)."""
     from aletheia_model import BgeM3Embedder
 
-    return BgeM3Embedder(max_length=INGEST_MAX_LENGTH)
+    return BgeM3Embedder(device=device, max_length=INGEST_MAX_LENGTH)
 
 
 def vector_literal(vector: list[float]) -> str:
@@ -215,6 +216,7 @@ class EmbeddingStage:
         return [(row[0], str(row[1]), int(row[2])) for row in rows]
 
     def _embed_batch(self, rows: list[tuple[UUID, str, int]], result: EmbeddingResult) -> None:
+        rows = sorted(rows, key=lambda row: len(row[1]))  # similar lengths per sub-batch: less padding
         texts = [row[1] for row in rows]
         result.batches += 1
         vectors: list[list[float]] | None = None
