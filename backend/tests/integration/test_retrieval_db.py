@@ -12,6 +12,8 @@ One test connects as the real API role ``aletheia_api`` to check it can read and
 
 from __future__ import annotations
 
+import contextlib
+import datetime
 import os
 import random
 import threading
@@ -19,6 +21,7 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,7 @@ from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
 from aletheia_api.repositories.conversation_repo import ConversationRepository, StoredMessage
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.limits_repo import CostRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.models import (
@@ -776,3 +780,71 @@ def test_NFR_SEC_03_api_role_can_read_list_rename_and_delete(corpus: Corpus) -> 
     assert detail is not None and len(detail.messages) == 2
     assert repo.rename(conversation, session, "new") is True
     assert repo.delete(conversation, session) is True
+
+
+# --- BE-14: counters and costs ------------------------------------------------------------------
+
+
+def test_NFR_AVL_04_hit_counts_per_key_and_window(corpus: Corpus) -> None:
+    repo = RateLimitRepository(locked(corpus.conn))
+    key = f"session:test-{corpus.suffix}:min"
+    first_window = datetime.datetime(2026, 12, 2, 10, 30, tzinfo=datetime.UTC)
+    next_window = first_window + datetime.timedelta(minutes=1)
+
+    assert [repo.hit(key, first_window) for _ in range(3)] == [1, 2, 3]
+    assert repo.hit(key, next_window) == 1  # a new window starts again
+    assert repo.hit(f"{key}-other", first_window) == 1  # and so does another key
+
+
+def test_NFR_AVL_04_concurrent_hits_do_not_lose_counts(corpus: Corpus) -> None:
+    """Every hit is one atomic upsert; checked with real parallel connections that commit and clean up."""
+    dsn = _owner_dsn()
+    key = f"session:concurrent-{corpus.suffix}:min"
+    window = datetime.datetime(2026, 12, 2, 4, 0, tzinfo=datetime.UTC)
+    results: list[int] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            repo = RateLimitRepository(lambda: contextlib.nullcontext(conn))
+            for _ in range(10):
+                count = repo.hit(key, window)
+                with lock:
+                    results.append(count)
+
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results) == list(range(1, 51))  # 50 hits, 50 different counts
+    finally:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute("DELETE FROM rate_limit_buckets WHERE key = %s", (key,))
+
+
+def test_NFR_SEC_08_costs_add_up_per_day(corpus: Corpus) -> None:
+    repo = CostRepository(locked(corpus.conn))
+    day = datetime.date(2031, 1, 15)  # a day no real data uses
+
+    assert repo.cost_on(day) == Decimal(0)
+    repo.add(day, Decimal("0.0100"), 1)
+    repo.add(day, Decimal("0.0250"), 1)
+    repo.add(day, Decimal(0), 1)
+
+    assert repo.cost_on(day) == Decimal("0.0350")
+    row = corpus.conn.execute("SELECT calls FROM llm_costs_daily WHERE day = %s", (day,)).fetchone()
+    assert row == (3,)
+    assert repo.cost_on(day + datetime.timedelta(days=1)) == Decimal(0)
+
+
+def test_NFR_SEC_03_api_role_can_write_counters_and_costs(corpus: Corpus) -> None:
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")
+    limits = RateLimitRepository(locked(corpus.conn))
+    costs = CostRepository(locked(corpus.conn))
+    window = datetime.datetime(2031, 1, 15, tzinfo=datetime.UTC)
+
+    assert limits.hit(f"ip:role-{corpus.suffix}:day", window) == 1
+    costs.add(datetime.date(2031, 1, 15), Decimal("0.5"), 1)
+    assert costs.cost_on(datetime.date(2031, 1, 15)) == Decimal("0.5")

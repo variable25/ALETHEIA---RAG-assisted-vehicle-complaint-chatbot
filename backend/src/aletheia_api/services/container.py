@@ -20,10 +20,12 @@ from aletheia_api.generation.refusal import CoverageCache
 from aletheia_api.generation.rewrite import FollowUpRewriter
 from aletheia_api.generation.translate import QuestionTranslator
 from aletheia_api.platform.pipeline_config import load_pipeline_config
+from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.limits_repo import CostRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
@@ -64,6 +66,13 @@ def build_resources(settings: Settings) -> Resources:
             translator=QuestionTranslator(llm, prompts),
             rewriter=FollowUpRewriter(llm, prompts),
             conversations=conversations,
+            spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
+        ),
+        "rate_limiter": RateLimiter(
+            RateLimitRepository(pool.connection),
+            secret=settings.session_secret.get_secret_value(),
+            session_per_minute=settings.rate_limit_session_per_min,
+            ip_per_day=settings.rate_limit_ip_per_day,
         ),
         "conversations": ConversationsService(conversations, records, chunks),
     }
@@ -84,6 +93,10 @@ def get_service(app: FastAPI, name: str) -> Any:
 
 def get_chat_service(app: FastAPI) -> ChatService:
     return cast(ChatService, get_service(app, "chat"))
+
+
+def get_rate_limiter(app: FastAPI) -> RateLimiter:
+    return cast(RateLimiter, get_service(app, "rate_limiter"))
 
 
 def get_conversations_service(app: FastAPI) -> ConversationsService:

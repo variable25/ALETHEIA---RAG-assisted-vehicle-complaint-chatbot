@@ -83,6 +83,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "no_matching_records": "No records match these filters. Change or clear the filters and try again.",
     "llm_timeout": "The answer took too long. Please try again.",
     "llm_unavailable": "The language model is not available right now. Please try again in a moment.",
+    "spend_cap_reached": "The daily limit for answers has been reached. Please try again tomorrow.",
     "internal_error": "Something went wrong on our side. Please try again.",
 }
 
@@ -117,6 +118,12 @@ class ConversationStore(Protocol):
     def save_message(self, message: StoredMessage, session_id: str, title: str | None = None) -> None: ...
 
 
+class SpendControl(Protocol):
+    def exhausted(self) -> bool: ...
+
+    def record(self, cost_eur: Decimal) -> None: ...
+
+
 class Ranker(Protocol):
     async def run(
         self, question: str, candidates: list[ScoredChunk], cfg: RetrievalSettings
@@ -137,6 +144,11 @@ class Generator(Protocol):
         max_tokens: int,
         temperature: float,
     ) -> AsyncGenerator[TextDelta | Finished, None]: ...
+
+
+@dataclass(slots=True)
+class SpendCapReachedError(Exception):
+    """The daily spending cap is reached (NFR-SEC-08)."""
 
 
 @dataclass(slots=True)
@@ -214,6 +226,7 @@ class ChatService:
         translator: Translator | None = None,
         rewriter: Rewriter | None = None,
         conversations: ConversationStore | None = None,
+        spend: SpendControl | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -226,6 +239,7 @@ class ChatService:
         self._translator = translator
         self._rewriter = rewriter
         self._conversations = conversations
+        self._spend = spend
 
     async def ensure_conversation(self, conversation_id: uuid.UUID, session_id: str) -> bool:
         """True when the conversation may be used by this session (or nothing is stored at all)."""
@@ -262,6 +276,9 @@ class ChatService:
         early_error: SseEvent | None = None
         if route.category is None:
             try:
+                # NFR-SEC-08: once the day's cap is reached, no question costs anything more.
+                if self._spend is not None and await asyncio.to_thread(self._spend.exhausted):
+                    raise SpendCapReachedError
                 # UC-02 4a: filters that match nothing end here, before any LLM call (the rewrite included).
                 await self._retriever.ensure_matching_records(filters)
                 if history and self._rewriter is not None:
@@ -337,6 +354,11 @@ class ChatService:
                 )
                 await asyncio.shield(self._persist(partial, session_id))
             raise
+        finally:
+            # NFR-SEC-08: every question that reached the model adds its cost (translation, rewrite and
+            # answer) to the day's total, whether it ended in an answer, a refusal, an error or a Stop.
+            if route.category is None and early_error is None and self._spend is not None:
+                await asyncio.shield(asyncio.to_thread(self._spend.record, usage.cost_eur))
 
     # -- internals ------------------------------------------------------------------------------
 
@@ -371,6 +393,8 @@ class ChatService:
             yield self._map_error(exc, trace_id)
 
     def _map_error(self, exc: Exception, trace_id: str) -> SseEvent:
+        if isinstance(exc, SpendCapReachedError):
+            return self._error("spend_cap_reached", trace_id)
         if isinstance(exc, NoMatchingRecordsError):
             return self._error("no_matching_records", trace_id)
         if isinstance(exc, LLMTimeoutError):

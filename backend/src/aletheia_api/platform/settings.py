@@ -7,6 +7,7 @@ environment (or a git-ignored ``.env`` in the working directory during developme
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any
 
@@ -44,6 +45,12 @@ class Settings(BaseSettings):
     session_secret: SecretStr = SecretStr("")
     # NFR-PRIV-01: the session cookie is Secure. Browsers accept it on http://localhost too.
     session_cookie_secure: bool = True
+    # NFR-AVL-04 and NFR-SEC-08. A cap of 0 or less stops all answering.
+    rate_limit_session_per_min: int = 20
+    rate_limit_ip_per_day: int = 200
+    daily_spend_cap_eur: Decimal = Decimal("1.00")
+    # Only true behind a proxy you control that sets X-Forwarded-For, otherwise clients could fake it.
+    trust_forwarded_for: bool = False
 
     def database_dsn(self, **extra: str | int) -> str:
         """libpq-style conninfo for the ``aletheia_api`` role.

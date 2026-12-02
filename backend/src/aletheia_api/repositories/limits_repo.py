@@ -1,0 +1,51 @@
+"""Counters behind the rate limits and the daily spend cap (NFR-AVL-04, NFR-SEC-08).
+
+Tables ``rate_limit_buckets`` and ``llm_costs_daily``. Both are written with one atomic upsert, so two
+requests at the same moment cannot lose a count. Synchronous: call with ``asyncio.to_thread``.
+"""
+
+from __future__ import annotations
+
+import datetime
+from decimal import Decimal
+
+from psycopg import sql
+
+from aletheia_api.repositories.chunk_repo import ConnectionFactory, translate_db_errors
+
+_HIT = sql.SQL(
+    """INSERT INTO rate_limit_buckets (key, window_start, count) VALUES (%(key)s, %(start)s, 1)
+       ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limit_buckets.count + 1
+       RETURNING count"""
+)
+_COST_TODAY = sql.SQL("SELECT cost_eur FROM llm_costs_daily WHERE day = %(day)s")
+_COST_ADD = sql.SQL(
+    """INSERT INTO llm_costs_daily (day, cost_eur, calls) VALUES (%(day)s, %(cost)s, %(calls)s)
+       ON CONFLICT (day) DO UPDATE SET cost_eur = llm_costs_daily.cost_eur + EXCLUDED.cost_eur,
+                                      calls = llm_costs_daily.calls + EXCLUDED.calls"""
+)
+
+
+class RateLimitRepository:
+    def __init__(self, connect: ConnectionFactory) -> None:
+        self._connect = connect
+
+    def hit(self, key: str, window_start: datetime.datetime) -> int:
+        """Count one request in the window and return the new count (the first request returns 1)."""
+        with translate_db_errors("rate_limit_hit"), self._connect() as conn:
+            row = conn.execute(_HIT, {"key": key, "start": window_start}).fetchone()
+        return int(row[0]) if row else 1
+
+
+class CostRepository:
+    def __init__(self, connect: ConnectionFactory) -> None:
+        self._connect = connect
+
+    def cost_on(self, day: datetime.date) -> Decimal:
+        with translate_db_errors("cost_on"), self._connect() as conn:
+            row = conn.execute(_COST_TODAY, {"day": day}).fetchone()
+        return Decimal(row[0]) if row else Decimal(0)
+
+    def add(self, day: datetime.date, cost: Decimal, calls: int = 1) -> None:
+        with translate_db_errors("cost_add"), self._connect() as conn:
+            conn.execute(_COST_ADD, {"day": day, "cost": cost, "calls": calls})

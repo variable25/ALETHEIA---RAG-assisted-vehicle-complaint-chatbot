@@ -23,6 +23,7 @@ from aletheia_api.generation.rewrite import Rewrite
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.translate import Translation
 from aletheia_api.platform.pipeline_config import PipelineConfig
+from aletheia_api.platform.rate_limit import Limited
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.conversation_repo import StoredMessage, Turn
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
@@ -432,13 +433,26 @@ def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
+class FakeLimiter:
+    """Stands in for the database-backed rate limiter: lets everything through unless told otherwise."""
+
+    def __init__(self, limited: Limited | None = None) -> None:
+        self.limited = limited
+        self.calls: list[tuple[str, str]] = []
+
+    def check(self, session_id: str, ip: str) -> Limited | None:
+        self.calls.append((session_id, ip))
+        return self.limited
+
+
 @pytest.fixture
-def make_client() -> Callable[[Rig], httpx.AsyncClient]:
-    def factory(rig: Rig) -> httpx.AsyncClient:
+def make_client() -> Callable[..., httpx.AsyncClient]:
+    def factory(rig: Rig, limiter: FakeLimiter | None = None) -> httpx.AsyncClient:
         app = create_app(
             Settings(_env_file=None),  # type: ignore[call-arg]
             readiness_checks={},
             chat_service=rig.service,
+            services={"rate_limiter": limiter or FakeLimiter()},
         )
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
@@ -448,7 +462,7 @@ def make_client() -> Callable[[Rig], httpx.AsyncClient]:
 
 
 async def test_FR_GEN_05_http_answer_is_an_event_stream_with_the_contract_events(
-    make_client: Callable[[Rig], httpx.AsyncClient],
+    make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     async with make_client(Rig()) as client:
         response = await client.post(
@@ -477,7 +491,7 @@ async def test_FR_GEN_05_http_answer_is_an_event_stream_with_the_contract_events
     ],
 )
 async def test_NFR_SEC_04_invalid_chat_requests_are_400_validation_errors(
-    make_client: Callable[[Rig], httpx.AsyncClient], body: dict[str, Any]
+    make_client: Callable[..., httpx.AsyncClient], body: dict[str, Any]
 ) -> None:
     async with make_client(Rig()) as client:
         response = await client.post("/v1/chat", json=body)
@@ -486,7 +500,7 @@ async def test_NFR_SEC_04_invalid_chat_requests_are_400_validation_errors(
 
 
 async def test_FR_RET_01_http_filters_matching_nothing_stream_meta_then_error(
-    make_client: Callable[[Rig], httpx.AsyncClient],
+    make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     async with make_client(Rig(retrieved=NoMatchingRecordsError("none"))) as client:
         response = await client.post("/v1/chat", json={"question": "q"})
@@ -495,7 +509,7 @@ async def test_FR_RET_01_http_filters_matching_nothing_stream_meta_then_error(
 
 
 async def test_FR_GEN_05_disconnect_mid_stream_stops_the_generator(
-    make_client: Callable[[Rig], httpx.AsyncClient],
+    make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     release = asyncio.Event()
 
@@ -1232,7 +1246,7 @@ async def test_NFR_PRIV_01_ensure_conversation_follows_ownership() -> None:
 
 
 async def test_NFR_PRIV_01_first_request_sets_an_http_only_session_cookie_and_passes_it_on(
-    make_client: Callable[[Rig], httpx.AsyncClient],
+    make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     conversations = FakeConversations()
     rig = conversational(conversations, None)
@@ -1251,7 +1265,7 @@ async def test_NFR_PRIV_01_first_request_sets_an_http_only_session_cookie_and_pa
 
 
 async def test_NFR_PRIV_01_someone_elses_conversation_is_a_404_before_any_stream(
-    make_client: Callable[[Rig], httpx.AsyncClient],
+    make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     rig = conversational(FakeConversations(owned=False), None)
     async with make_client(rig) as client:
@@ -1261,3 +1275,135 @@ async def test_NFR_PRIV_01_someone_elses_conversation_is_a_404_before_any_stream
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
     assert rig.retriever.calls == []
+
+
+# --- BE-14: rate limit over HTTP and the spend cap in the service -------------------------------
+
+
+async def test_NFR_AVL_04_a_limited_request_is_429_with_retry_after_and_never_reaches_the_service(
+    make_client: Callable[..., httpx.AsyncClient],
+) -> None:
+    rig = Rig()
+    limiter = FakeLimiter(Limited("session", 37))
+    async with make_client(rig, limiter) as client:
+        response = await client.post("/v1/chat", json={"question": "Brakes?"})
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "37"
+    error = response.json()["error"]
+    assert (error["code"], error["retry_after"]) == ("rate_limited", 37)
+    assert rig.retriever.calls == [] and rig.generator.calls == []
+    assert "set-cookie" not in response.headers  # no session is handed out to a limited request
+
+
+async def test_NFR_AVL_04_the_limiter_gets_the_session_id_and_the_address(
+    make_client: Callable[..., httpx.AsyncClient],
+) -> None:
+    limiter = FakeLimiter()
+    async with make_client(Rig(), limiter) as client:
+        await client.post(
+            "/v1/chat", json={"question": "Brakes?"}, headers={"cookie": f"aletheia_sid={'k' * 40}"}
+        )
+    [(session_id, ip)] = limiter.calls
+    assert session_id == "k" * 40
+    assert ip in {"127.0.0.1", "unknown"}  # the test transport has a local peer
+
+
+async def test_NFR_AVL_04_a_new_visitor_is_counted_under_the_id_they_are_about_to_get(
+    make_client: Callable[..., httpx.AsyncClient],
+) -> None:
+    limiter = FakeLimiter()
+    async with make_client(Rig(), limiter) as client:
+        response = await client.post("/v1/chat", json={"question": "Brakes?"})
+    sid = response.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    assert limiter.calls[0][0] == sid
+
+
+async def test_NFR_AVL_04_the_limit_is_checked_before_the_conversation_lookup(
+    make_client: Callable[..., httpx.AsyncClient],
+) -> None:
+    rig = conversational(FakeConversations(owned=False), None)
+    async with make_client(rig, FakeLimiter(Limited("ip", 5))) as client:
+        response = await client.post(
+            "/v1/chat", json={"question": "Brakes?", "conversation_id": str(EXISTING)}
+        )
+    assert response.status_code == 429
+
+
+class FakeSpend:
+    def __init__(self, exhausted: bool = False) -> None:
+        self.is_exhausted = exhausted
+        self.recorded: list[Decimal] = []
+
+    def exhausted(self) -> bool:
+        return self.is_exhausted
+
+    def record(self, cost_eur: Decimal) -> None:
+        self.recorded.append(cost_eur)
+
+
+def with_spend(rig: Rig, spend: FakeSpend) -> Rig:
+    rig.service._spend = spend  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+async def test_NFR_SEC_08_a_reached_cap_stops_the_question_before_any_model_call() -> None:
+    rig = with_spend(Rig(), FakeSpend(exhausted=True))
+    events = await rig.run()
+
+    assert names(events) == ["meta", "error"]
+    error = data(events, "error")
+    assert error["code"] == "spend_cap_reached"
+    assert "tomorrow" in error["message"]
+    assert rig.retriever.calls == [] and rig.generator.calls == []
+
+
+async def test_NFR_SEC_08_small_talk_still_works_when_the_cap_is_reached() -> None:
+    spend = FakeSpend(exhausted=True)
+    events = await with_spend(Rig(), spend).run(question="Hi, my name is Lena")
+    assert data(events, "done")["answer_type"] == "small_talk"
+    assert spend.recorded == []  # small talk costs nothing and is not counted
+
+
+async def test_NFR_SEC_08_a_question_stopped_by_the_cap_is_not_counted_as_a_call() -> None:
+    spend = FakeSpend(exhausted=True)
+    await with_spend(Rig(), spend).run()
+    assert spend.recorded == []
+
+
+async def test_NFR_SEC_08_the_cost_of_an_answer_is_recorded() -> None:
+    spend = FakeSpend()
+    await with_spend(Rig(), spend).run()
+    assert spend.recorded == [Decimal("0.002")]
+
+
+async def test_NFR_SEC_08_translation_cost_is_recorded_even_when_the_question_is_refused() -> None:
+    spend = FakeSpend()
+    rig = with_spend(refusing(), spend)
+    translator = FakeTranslator(Translation("Are there recalls?", 40, 12, Decimal("0.0003")))
+    await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+    assert spend.recorded == [Decimal("0.0003")]
+
+
+async def test_NFR_SEC_08_filters_matching_nothing_cost_nothing_and_are_not_counted() -> None:
+    spend = FakeSpend()
+    await with_spend(Rig(retrieved=NoMatchingRecordsError("none")), spend).run(filters={"make": "NOPE"})
+    assert spend.recorded == []
+
+
+async def test_NFR_SEC_08_a_stopped_answer_is_recorded_too() -> None:
+    spend = FakeSpend()
+    stream = with_spend(Rig(), spend).service.stream(ChatRequest(question="Brakes?"), "t", "s")
+    assert (await anext(stream)).event == "meta"
+    assert (await anext(stream)).event == "token"
+    await stream.aclose()
+    assert len(spend.recorded) == 1
+
+
+async def test_NFR_SEC_08_a_stopped_question_is_stored_as_an_error_message_with_the_friendly_text() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None)
+    with_spend(rig, FakeSpend(exhausted=True))
+    await run_in(rig, question="Brakes?")
+    assistant = conversations.saved[1][0]
+    assert assistant.answer_type == "error" and "tomorrow" in assistant.text
