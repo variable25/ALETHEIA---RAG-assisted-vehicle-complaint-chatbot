@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from aletheia_qa.evals.judged import judge_results, ollama_complete, records_from_api
+from aletheia_qa.evals.judged import judge_results, ollama_complete, records_from_api, unknown_with_full_text
 from aletheia_qa.evals.runner import (
     DEFAULT_PARALLEL,
     check_targets,
@@ -38,7 +38,9 @@ def rejudge(args: argparse.Namespace) -> int:
     results = [QuestionResult(**{k: v for k, v in row.items() if k in names}) for row in document["results"]]
     model = args.judge_model or os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
     url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-    judged = judge_results(ollama_complete(url, model), results, records_from_api(args.base_url))
+    fetch = records_from_api(args.base_url)
+    judged = judge_results(ollama_complete(url, model), results, fetch)
+    judged["unknown_identifiers"] = unknown_with_full_text(results, fetch)
     out = args.rejudge.with_suffix(".judge.json")
     out.write_text(json.dumps({"judge": judged, "model": model}, indent=2), encoding="utf-8")
     print(json.dumps(judged, indent=2))
@@ -92,7 +94,9 @@ def main(argv: list[str] | None = None) -> int:
 
         model = args.judge_model or os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
         url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
-        judged = judge_results(ollama_complete(url, model), results, records_from_api(args.base_url))
+        fetch = records_from_api(args.base_url)
+        judged = judge_results(ollama_complete(url, model), results, fetch)
+        judged["unknown_identifiers"] = unknown_with_full_text(results, fetch)
     path = store_run(
         args.out,
         testset,
@@ -104,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     summary = summarise(testset, results)
     if judged:
+        judged = {k: v for k, v in judged.items() if k != "unknown_identifiers"}
         summary["judge"] = judged
     print(json.dumps({"run": str(path), "summary": summary, "targets": check_targets(summary)}, indent=2))
     if args.smoke:

@@ -2,7 +2,7 @@
 
 import json
 
-from aletheia_qa.evals.judged import judge_results, relevance
+from aletheia_qa.evals.judged import judge_results, relevance, unknown_with_full_text
 from aletheia_qa.evals.runner import QuestionResult, check_targets
 
 
@@ -83,3 +83,9 @@ def test_FR_EVAL_04_with_a_record_fetcher_the_full_record_text_is_what_the_judge
     judge_results(complete, [row], lambda record_id: f"FULL TEXT OF {record_id}")
     assert any("FULL TEXT OF recall:1" in p for p in seen)
     assert not any("short card" in p for p in seen)
+
+
+def test_NFR_QUAL_05_identifier_found_only_in_full_record_text_is_not_unknown() -> None:
+    row = _answer("Campaign 22V702000 covers it [1].", {"1": "11509980 Hose leak"})
+    assert unknown_with_full_text([row], lambda _id: "narrative mentions 22V702000 later") == {}
+    assert unknown_with_full_text([row], lambda _id: "") == {"Q1": ["22V702000"]}

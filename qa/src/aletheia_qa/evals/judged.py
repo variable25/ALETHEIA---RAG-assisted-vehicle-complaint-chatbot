@@ -81,6 +81,24 @@ def _record_id_of(card_text: str) -> str:
     return card_text.split(" ", 1)[0]
 
 
+def unknown_with_full_text(
+    results: list[QuestionResult], record_text: Callable[[str], str]
+) -> dict[str, list[str]]:
+    """NFR-QUAL-05 against the full text of the cited records (the card excerpt is short, so an identifier
+    quoted from later in the record would wrongly look unknown)."""
+    from aletheia_qa.metrics.answers import unknown_identifiers
+
+    found: dict[str, list[str]] = {}
+    for r in results:
+        if r.status != "ok" or r.answer_type != "answer":
+            continue
+        texts = [record_text(_record_id_of(t)) or t for t in r.source_by_n.values()]
+        unknown = sorted(unknown_identifiers(r.answer, texts))
+        if unknown:
+            found[r.id] = unknown
+    return found
+
+
 def judge_results(
     complete: Complete, results: list[QuestionResult], record_text: Callable[[str], str] | None = None
 ) -> dict[str, Any]:

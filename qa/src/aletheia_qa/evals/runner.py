@@ -379,6 +379,9 @@ def store_run(
     run_id = str(uuid.uuid4())
     summary = summarise(testset, results)
     if judged:
+        judged = dict(judged)
+        if "unknown_identifiers" in judged:  # checked against the full record text, replaces the card check
+            summary["unknown_identifiers"] = judged.pop("unknown_identifiers")
         summary["judge"] = judged
     document = {
         "run_id": run_id,
