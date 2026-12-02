@@ -29,6 +29,20 @@ _CAMPAIGN = re.compile(r"(?<![A-Za-z0-9])(\d{2})([VETC])-?(\d{3})(\d{3})?(?![A-Z
 _ODI = re.compile(r"(?<![\d,.\-])\d{8,9}(?![\d,]|\.\d)")
 
 
+# The answer prompt tells the model to write exactly this when the sources do not answer the question
+# (FR-GEN-04). Brackets and case are forgiven, because small models are not exact.
+NO_ANSWER = "[NO_ANSWER]"
+_NO_ANSWER = re.compile(r"\[?\s*NO_ANSWER\s*\]?\.?", re.IGNORECASE)
+
+
+def has_no_answer_marker(text: str) -> bool:
+    return _NO_ANSWER.search(text) is not None
+
+
+def strip_no_answer_marker(text: str) -> str:
+    return _NO_ANSWER.sub("", text).strip() + (" " if text.endswith(" ") else "")
+
+
 class SentenceSplitter:
     """Collects streamed text and hands out finished sentences."""
 

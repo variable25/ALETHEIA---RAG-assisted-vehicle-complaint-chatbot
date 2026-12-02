@@ -51,7 +51,12 @@ from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.router import classify
 from aletheia_api.generation.small_talk import small_talk_reply
-from aletheia_api.generation.validation import SentenceSplitter, check_sentence
+from aletheia_api.generation.validation import (
+    SentenceSplitter,
+    check_sentence,
+    has_no_answer_marker,
+    strip_no_answer_marker,
+)
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
@@ -133,6 +138,7 @@ class _Outcome:
     input_tokens: int
     output_tokens: int
     cost_eur: Decimal
+    insufficient: bool = False  # the model said the sources do not answer the question
 
 
 def _add(flags: list[Flag], flag: Flag) -> None:
@@ -268,7 +274,9 @@ class ChatService:
             raise LLMError("generation ended without a result")
         flags.extend(f for f in outcome.flags if f not in flags)
 
-        if not outcome.text.strip():  # every sentence was removed: nothing is left to deliver
+        # Either the model said the sources are insufficient (FR-GEN-04), or every sentence was removed
+        # by the validation: nothing is left to deliver.
+        if outcome.insufficient or not outcome.text.strip():
             async for event in self._refusal(
                 filters, language, ranked, flags, [s.chunk for s in sources], llm_called=True
             ):
@@ -323,6 +331,7 @@ class ChatService:
         delivered: list[str] = []
         usage = _Usage()
         attempt = 0
+        insufficient = False
         while True:
             attempt += 1
             splitter = SentenceSplitter()
@@ -338,6 +347,16 @@ class ChatService:
                         usage.add(part)
                         sentences = splitter.flush()
                     for sentence in sentences:
+                        if has_no_answer_marker(sentence):
+                            rest = strip_no_answer_marker(sentence)
+                            # Cited text before the marker is a real answer: keep it, drop the marker.
+                            # Otherwise the model says the sources do not answer the question (FR-GEN-04).
+                            if not (delivered or find_markers(rest)):
+                                insufficient = True
+                                break
+                            sentence = rest
+                            if not sentence.strip():
+                                continue
                         check = check_sentence(sentence, sources)
                         if not check.deliverable:
                             logger.warning(
@@ -353,12 +372,14 @@ class ChatService:
                             _add(flags, "invalid_citation")
                         delivered.append(check.text)
                         yield SseEvent("token", TokenEvent(text=check.text))
-                    if restart:
+                    if restart or insufficient:
                         break  # leaving the block closes the stream and cancels the upstream call
             if not restart:
                 break
             _add(flags, "regenerated")
-        yield _Outcome("".join(delivered), flags, usage.input_tokens, usage.output_tokens, usage.cost_eur)
+        yield _Outcome(
+            "".join(delivered), flags, usage.input_tokens, usage.output_tokens, usage.cost_eur, insufficient
+        )
 
     async def _refusal(
         self,

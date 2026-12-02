@@ -7,4 +7,4 @@ Rules:
 4. Quote record IDs, campaign numbers, dates, makes, models and years exactly as they appear in the sources.
 5. Be short and plain: two to six sentences. No greeting, no closing remarks, no advice that is not in the sources.
 6. Write the answer in the language named after "Answer language" in the user message.
-7. If the sources do not answer the question, say so in one sentence and do not guess.
+7. If the sources do not contain the answer to the question, reply with exactly [NO_ANSWER] and nothing else. Do not guess and do not explain.

@@ -744,3 +744,62 @@ async def test_FR_GEN_04_refusal_text_and_suggestions_contain_no_citation_marker
     for text in [token, *suggestions]:
         assert "[" not in text
         assert "Text of chunk" not in text
+
+
+# --- FR-GEN-04: the model judges the sources insufficient ---------------------------------------
+
+
+async def test_FR_GEN_04_model_marker_alone_becomes_a_refusal_with_the_llm_called() -> None:
+    generator = ScriptedGenerator(["[NO_ANSWER]"])
+    events = await Rig(generator=generator).run()
+
+    assert names(events) == ["meta", "token", "sources", "done"]  # one token: the refusal text
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "can't answer that from the data" in token
+    assert "NO_ANSWER" not in token
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert data(events, "done")["citations"] == []
+    no_sources = data(events, "sources")["no_sources"]
+    assert no_sources["llm_called"] is True
+    assert len(no_sources["nearest"]) == 3 and len(no_sources["suggestions"]) == 2
+    assert generator.calls == 1  # not regenerated
+
+
+@pytest.mark.parametrize(
+    "written", ["[NO_ANSWER]", "[no_answer]", "NO_ANSWER", "[NO_ANSWER].", " [NO_ANSWER] "]
+)
+async def test_FR_GEN_04_marker_variants_a_small_model_may_write_are_accepted(written: str) -> None:
+    events = await Rig(generator=ScriptedGenerator([written])).run()
+    assert data(events, "done")["answer_type"] == "refusal"
+
+
+async def test_FR_GEN_04_marker_split_over_stream_pieces_is_still_found() -> None:
+    events = await Rig(generator=ScriptedGenerator(["[NO_", "ANS", "WER]"])).run()
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert "NO_ANSWER" not in delivered_text(events)
+
+
+async def test_FR_GEN_04_marker_never_reaches_the_client_as_text() -> None:
+    events = await Rig(generator=ScriptedGenerator(["[NO_ANSWER]"])).run()
+    assert "NO_ANSWER" not in json.dumps([e.data.model_dump(mode="json") for e in events])
+
+
+async def test_FR_GEN_04_marker_after_a_real_answer_is_dropped_and_the_answer_stays() -> None:
+    generator = ScriptedGenerator(["Brakes may fail [2]. ", "[NO_ANSWER]"])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]."
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_GEN_04_the_plain_words_no_answer_are_not_the_marker() -> None:
+    generator = ScriptedGenerator(["There is no answer to that in recall [1]. ", "More [1]."])
+    events = await Rig(generator=generator).run()
+    assert data(events, "done")["answer_type"] == "answer"
+    assert "no answer" in delivered_text(events)
+
+
+async def test_FR_GEN_04_the_answer_prompt_tells_the_model_the_exact_marker() -> None:
+    rig = Rig()
+    await rig.run()
+    assert "reply with exactly [NO_ANSWER]" in rig.generator.calls[0]["system"]
