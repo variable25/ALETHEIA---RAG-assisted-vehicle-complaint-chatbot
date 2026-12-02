@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import pytest
 from aletheia_model import BgeM3Embedder, EmbeddingError, EmbeddingProvider, LocalModelUnavailableError
@@ -268,3 +272,42 @@ def test_D_12_cuda_available_asks_torch(monkeypatch: pytest.MonkeyPatch) -> None
     fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     assert local.cuda_available() is True
+
+
+def test_SRS_6_4_bge_m3_inference_is_serialised_across_threads() -> None:
+    class Probe(FakeEncoder):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.max_active = 0
+            self.guard = threading.Lock()
+
+        def encode(self, sentences: list[str], **kwargs: Any) -> list[list[float]]:
+            with self.guard:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.01)
+            with self.guard:
+                self.active -= 1
+            return [[float(s[1:])] + [0.0] * 1023 for s in sentences]
+
+    probe = Probe()
+    emb = BgeM3Embedder(device="cpu", batch_size=2, model=probe)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda n: emb.embed(texts(6)), range(8)))
+    assert probe.max_active == 1
+    assert all([v[0] for v in r] == [float(i) for i in range(6)] for r in results)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA out of memory",
+        "[enforce fail] DefaultCPUAllocator: not enough memory",
+        "can't allocate memory: you tried",
+    ],
+)
+def test_SRS_6_4_oom_detector_recognises_cpu_and_cuda_messages(message: str) -> None:
+    assert local.is_out_of_memory(RuntimeError(message)) is True
+    assert local.is_out_of_memory(RuntimeError("something else broke")) is False
+    assert local.is_out_of_memory(OutOfMemoryError("")) is True

@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from typing import Final, Protocol, cast
 
 from aletheia_model._local import (
-    MISSING_EXTRA_HINT,
+    import_local_module,
     is_cuda,
     is_out_of_memory,
     release_gpu_memory,
@@ -77,7 +77,8 @@ class BgeReranker:
         self._batch_size = batch_size
         self.max_length = max_length
         self._model: _Scorer | None = model
-        self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()  # tokenizers are not safe for concurrent calls
 
     @property
     def device(self) -> str:
@@ -100,13 +101,16 @@ class BgeReranker:
         model = self._ensure_model()
         size = self.batch_size
         try:
-            raw = model.predict([(query, doc) for doc in docs], batch_size=size)
+            with self._infer_lock:
+                raw = model.predict([(query, doc) for doc in docs], batch_size=size)
             to_list = getattr(raw, "tolist", None)
             logits = [float(x) for x in cast(Sequence[float], to_list() if callable(to_list) else raw)]
         except Exception as exc:
             raise self._map_error(exc, size) from exc
         if len(logits) != len(docs):
             raise RerankError(f"Reranker returned {len(logits)} scores for {len(docs)} documents")
+        if not all(math.isfinite(x) for x in logits):
+            raise RerankError("Reranker returned a non-finite score (NaN or infinity)")
         scored = [(i, sigmoid(x)) for i, x in enumerate(logits)]
         scored.sort(key=lambda item: (-item[1], item[0]))
         return scored[:top_n]
@@ -127,22 +131,18 @@ class BgeReranker:
         model = self._model
         if model is not None:
             return model
-        with self._lock:
+        with self._load_lock:
             if self._model is None:
                 self._model = self._load()
             return self._model
 
     def _load(self) -> _Scorer:
-        try:
-            from sentence_transformers import CrossEncoder
-        except ImportError as exc:
-            raise LocalModelUnavailableError(
-                f"sentence-transformers is not installed. {MISSING_EXTRA_HINT}"
-            ) from exc
+        module = import_local_module("sentence_transformers")
+        factory = cast(Callable[..., object], module.CrossEncoder)
         device = self.device
         logger.info("loading %s on %s", HF_REPO, device)
         try:
-            encoder = CrossEncoder(HF_REPO, device=device, max_length=self.max_length)
+            encoder = factory(HF_REPO, device=device, max_length=self.max_length)
         except Exception as exc:
             if is_out_of_memory(exc):
                 release_gpu_memory()

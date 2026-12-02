@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 import sys
+import threading
+import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from aletheia_model import BgeReranker, LocalModelUnavailableError, Reranker, RerankError
@@ -187,3 +190,38 @@ def test_SRS_6_4_reranker_load_failures_are_mapped(
     monkeypatch.setitem(sys.modules, "sentence_transformers", module)
     with pytest.raises(expected):
         BgeReranker(device="cuda").rerank("q", ["d1"], top_n=1)
+
+
+def test_SRS_6_4_reranker_inference_is_serialised_across_threads() -> None:
+    class Probe(FakeScorer):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.max_active = 0
+            self.guard = threading.Lock()
+
+        def predict(self, pairs: list[tuple[str, str]], *, batch_size: int) -> list[float]:
+            with self.guard:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            time.sleep(0.01)
+            with self.guard:
+                self.active -= 1
+            return [float(doc[1:]) for _, doc in pairs]
+
+    probe = Probe()
+    reranker = BgeReranker(device="cpu", model=probe)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda n: reranker.rerank("q", ["d1", "d3", "d2"], top_n=3), range(8)))
+    assert probe.max_active == 1
+    assert all([i for i, _ in r] == [1, 2, 0] for r in results)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_NFR_AVL_02_reranker_non_finite_score_raises_rerank_error(bad: float) -> None:
+    class Bad(FakeScorer):
+        def predict(self, pairs: list[tuple[str, str]], *, batch_size: int) -> list[float]:
+            return [1.0, bad]
+
+    with pytest.raises(RerankError, match="non-finite"):
+        BgeReranker(device="cpu", model=Bad()).rerank("q", ["a", "b"], top_n=2)

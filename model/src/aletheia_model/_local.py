@@ -6,9 +6,11 @@ unit tests work without the ``local`` extra (CI does not install it).
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
-from typing import Final
+from types import ModuleType
+from typing import Final, Protocol, cast
 
 from aletheia_model.errors import LocalModelUnavailableError
 
@@ -18,13 +20,34 @@ DEVICE_ENV_VAR: Final = "EMBEDDING_DEVICE"
 MISSING_EXTRA_HINT: Final = "Install the local extra (uv sync --extra local) to use the local BGE models."
 
 
+class _CudaApi(Protocol):
+    """The part of ``torch.cuda`` used here (typed locally so pyright works without the extra)."""
+
+    def is_available(self) -> bool: ...
+
+    def empty_cache(self) -> None: ...
+
+
+def import_local_module(name: str) -> ModuleType:
+    """Import a module of the optional ``local`` extra, or raise ``LocalModelUnavailableError``."""
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise LocalModelUnavailableError(f"{name} is not installed. {MISSING_EXTRA_HINT}") from exc
+
+
+def _torch_cuda() -> _CudaApi | None:
+    """``torch.cuda`` if torch is importable, else None."""
+    try:
+        return cast(_CudaApi, importlib.import_module("torch").cuda)
+    except ImportError:
+        return None
+
+
 def cuda_available() -> bool:
     """True when a CUDA GPU is usable. False when torch is not installed."""
-    try:
-        import torch
-    except ImportError:
-        return False
-    return bool(torch.cuda.is_available())
+    cuda = _torch_cuda()
+    return cuda is not None and bool(cuda.is_available())
 
 
 def resolve_device(requested: str | None) -> str:
@@ -46,18 +69,27 @@ def is_cuda(device: str) -> bool:
     return device.startswith("cuda")
 
 
+_OOM_PHRASES: Final = (
+    "out of memory",
+    "can't allocate memory",
+    "cannot allocate memory",
+    "not enough memory",
+)
+
+
 def is_out_of_memory(exc: BaseException) -> bool:
     """Detect CUDA/CPU out-of-memory errors without importing torch."""
-    return type(exc).__name__ == "OutOfMemoryError" or "out of memory" in str(exc).lower()
+    if type(exc).__name__ == "OutOfMemoryError":
+        return True
+    message = str(exc).lower()
+    return any(phrase in message for phrase in _OOM_PHRASES)
 
 
 def release_gpu_memory() -> None:  # pragma: no cover - needs a GPU
     """Best effort: give cached CUDA memory back after an out-of-memory error."""
-    import sys
-
-    torch = sys.modules.get("torch")
     try:
-        if torch is not None and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        cuda = _torch_cuda()
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
     except Exception:
         logger.debug("could not empty the CUDA cache", exc_info=True)

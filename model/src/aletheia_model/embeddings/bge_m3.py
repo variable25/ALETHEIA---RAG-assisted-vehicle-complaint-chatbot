@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final, Protocol, cast
 
 from aletheia_model._local import (
-    MISSING_EXTRA_HINT,
+    import_local_module,
     is_cuda,
     is_out_of_memory,
     release_gpu_memory,
@@ -44,6 +44,14 @@ class _Encoder(Protocol):
         convert_to_numpy: bool,
         show_progress_bar: bool,
     ) -> object: ...
+
+
+class _SentenceTransformer(_Encoder, Protocol):
+    """``SentenceTransformer`` as far as the loader touches it."""
+
+    max_seq_length: int
+
+    def half(self) -> object: ...
 
 
 def _rows(output: object) -> list[list[float]]:
@@ -81,7 +89,8 @@ class BgeM3Embedder:
         self.max_length = max_length
         self._use_fp16 = use_fp16
         self._model: _Encoder | None = model
-        self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()  # tokenizers are not safe for concurrent calls
 
     @property
     def device(self) -> str:
@@ -110,28 +119,29 @@ class BgeM3Embedder:
             return []
         model = self._ensure_model()
         size = self.batch_size
-        vectors: list[list[float]] = []
-        for start in range(0, len(texts), size):
-            batch = texts[start : start + size]
-            try:
-                output = model.encode(
-                    batch,
-                    batch_size=size,
-                    normalize_embeddings=True,
-                    convert_to_numpy=True,
-                    show_progress_bar=False,
-                )
-                rows = _rows(output)
-            except EmbeddingError:
-                raise
-            except Exception as exc:
-                raise self._map_error(exc, size) from exc
-            if len(rows) != len(batch) or any(len(row) != DIMENSION for row in rows):
-                raise EmbeddingError(
-                    f"BGE-M3 returned an unexpected shape for a batch of {len(batch)} texts "
-                    f"(expected {DIMENSION} dimensions)"
-                )
-            vectors.extend(rows)
+        with self._infer_lock:
+            vectors: list[list[float]] = []
+            for start in range(0, len(texts), size):
+                batch = texts[start : start + size]
+                try:
+                    output = model.encode(
+                        batch,
+                        batch_size=size,
+                        normalize_embeddings=True,
+                        convert_to_numpy=True,
+                        show_progress_bar=False,
+                    )
+                    rows = _rows(output)
+                except EmbeddingError:
+                    raise
+                except Exception as exc:
+                    raise self._map_error(exc, size) from exc
+                if len(rows) != len(batch) or any(len(row) != DIMENSION for row in rows):
+                    raise EmbeddingError(
+                        f"BGE-M3 returned an unexpected shape for a batch of {len(batch)} texts "
+                        f"(expected {DIMENSION} dimensions)"
+                    )
+                vectors.extend(rows)
         return vectors
 
     # -- internals ------------------------------------------------------------------------------
@@ -150,22 +160,18 @@ class BgeM3Embedder:
         model = self._model
         if model is not None:
             return model
-        with self._lock:
+        with self._load_lock:
             if self._model is None:
                 self._model = self._load()
             return self._model
 
     def _load(self) -> _Encoder:
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise LocalModelUnavailableError(
-                f"sentence-transformers is not installed. {MISSING_EXTRA_HINT}"
-            ) from exc
+        module = import_local_module("sentence_transformers")
+        factory = cast(Callable[..., _SentenceTransformer], module.SentenceTransformer)
         device = self.device
         logger.info("loading %s on %s (fp16=%s)", HF_REPO, device, self.use_fp16)
         try:
-            model = SentenceTransformer(HF_REPO, device=device)
+            model = factory(HF_REPO, device=device)
             model.max_seq_length = self.max_length
             if self.use_fp16:
                 model.half()
@@ -179,4 +185,4 @@ class BgeM3Embedder:
             raise LocalModelUnavailableError(
                 f"Could not load {HF_REPO} on {device}: {type(exc).__name__}"
             ) from exc
-        return cast(_Encoder, model)
+        return model
