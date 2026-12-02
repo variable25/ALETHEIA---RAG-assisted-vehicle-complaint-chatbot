@@ -156,8 +156,32 @@ _DATA_TABLES = (
 )
 
 
+_SHARED_ROLE_DEPENDENCIES = """
+    SELECT DISTINCT db.datname
+    FROM pg_shdepend d
+    JOIN pg_roles r ON r.oid = d.refobjid AND d.refclassid = 'pg_authid'::regclass
+    JOIN pg_database db ON db.oid = d.dbid
+    WHERE r.rolname IN ('aletheia_api', 'aletheia_ingest')
+      AND db.datname <> current_database()
+"""
+
+
+def _skip_if_roles_used_elsewhere() -> None:
+    """DB roles are server-wide. A downgrade drops them, which fails while another database on the same
+    server (a scratch or second migrated copy) still has objects or grants that depend on them."""
+    with _connect() as conn:
+        others = sorted(row[0] for row in conn.execute(_SHARED_ROLE_DEPENDENCIES).fetchall())
+    if others:
+        pytest.skip(
+            "roles aletheia_api / aletheia_ingest are also used by database(s) "
+            f"{', '.join(others)} on this server; a downgrade here cannot drop them"
+        )
+
+
 def _skip_if_data_present() -> None:
-    """Never run a destructive downgrade against a database that holds real data."""
+    """Never run a destructive downgrade against a database that holds real data, or one whose roles are
+    shared with another database on the server."""
+    _skip_if_roles_used_elsewhere()
     with _connect() as conn:
         exists = conn.execute("SELECT to_regclass('public.ingestion_runs') IS NOT NULL").fetchone()
         if exists and exists[0]:
