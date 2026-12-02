@@ -49,6 +49,7 @@ from .parse_common import (
     RejectedRow,
     RowFilter,
     RowRejected,
+    SourceFileError,
     clean_text,
     parse_count,
     parse_date,
@@ -219,10 +220,14 @@ def parse_recalls(
     Returns a single-use stream of :class:`ParsedRecall` (one per campaign number, in order of first
     appearance). ``stream.stats`` and ``stream.rejected`` are final after the stream is exhausted, or call
     ``stream.collect()``. ``file_name`` defaults to the name of ``path`` and is the value reported in
-    rejections. See the module docstring for the rules and :mod:`aletheia_data.ingestion.parse_common` for
-    the encoding handling.
+    rejections. A missing path raises :class:`SourceFileError` immediately; everything else (corrupt or
+    empty file, read errors) is lazy and raises the same error while the stream is consumed. See the
+    module docstring for the rules and :mod:`aletheia_data.ingestion.parse_common` for the encoding
+    handling.
     """
     source = Path(path)
+    if not source.is_file():
+        raise SourceFileError(f"not a file: {source}")
     name = file_name or source.name
     stats = ParseStats()
     rejected: list[RejectedRow] = []

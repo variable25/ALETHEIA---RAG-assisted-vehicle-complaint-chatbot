@@ -27,12 +27,15 @@ from __future__ import annotations
 
 import html
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Final, Self
+
+from aletheia_data.domain.vehicles import MODEL_YEAR_MAX, MODEL_YEAR_MIN
 
 # --------------------------------------------------------------------------------------------------
 # Field map
@@ -78,9 +81,6 @@ FIELD_MAP: Final[dict[str, dict[str, int]]] = {
 
 COMPLAINT_FIELD_COUNT: Final = 51
 RECALL_FIELD_COUNT: Final = 29
-
-MODEL_YEAR_MIN: Final = 1950  # records.record_vehicles CHECK (model_year BETWEEN 1950 AND 2100)
-MODEL_YEAR_MAX: Final = 2100
 
 _BOM: Final = b"\xef\xbb\xbf"
 _LINE_END: Final = b"\r\n"
@@ -134,8 +134,8 @@ class ParseStats:
     blank_lines: int = 0
     fallback_decoded_lines: int = 0  # lines that were not valid UTF-8 and were decoded as cp1252/Latin-1
     records: int = 0  # distinct complaints (ODI numbers) or recalls (campaign numbers)
-    vehicles: int = 0  # distinct (make, model, year) over all records
-    components: int = 0  # distinct raw components over all records
+    vehicles: int = 0  # sum over records of each record's distinct (make, model, year) count
+    components: int = 0  # sum over records of each record's distinct raw component count
     conflicting_values: int = 0  # rows whose value differed from the first non-empty one already kept
 
     def rows_balance(self) -> bool:
@@ -221,23 +221,40 @@ def decode_line(raw: bytes, encoding: str, stats: ParseStats) -> str:
             return raw.decode("latin-1")
 
 
+_READ_ERRORS: Final = (zipfile.BadZipFile, zlib.error, OSError, EOFError, NotImplementedError)
+
+
 @contextmanager
 def open_source(path: Path) -> Iterator[IO[bytes]]:
     """Open ``path`` for binary, line by line reading; closes everything on exit.
 
     A zip archive is read through ``zipfile`` (nothing is extracted to disk) and must contain exactly one
-    file. Whether ``path`` is a zip is decided from its content, not its name.
+    file. A file counts as a zip when its name ends in ``.zip`` or it starts with ``PK``; if it then cannot
+    be opened as a zip (truncated, corrupt) :class:`SourceFileError` ("not a valid zip") is raised.
     """
     if not path.is_file():
         raise SourceFileError(f"not a file: {path}")
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as archive:
+    try:
+        with path.open("rb") as probe:
+            magic = probe.read(2)
+    except OSError as exc:
+        raise SourceFileError(f"cannot read {path}: {exc}") from exc
+    if path.name.lower().endswith(".zip") or magic == b"PK":
+        try:
+            archive = zipfile.ZipFile(path)
+        except _READ_ERRORS as exc:
+            raise SourceFileError(f"not a valid zip: {path.name} ({exc})") from exc
+        with archive:
             members = [m for m in archive.infolist() if not m.is_dir()]
             if len(members) != 1:
                 raise SourceFileError(
                     f"{path.name}: expected exactly one file in the zip, found {len(members)}"
                 )
-            with archive.open(members[0]) as member:
+            try:
+                member = archive.open(members[0])
+            except _READ_ERRORS as exc:
+                raise SourceFileError(f"not a valid zip: {path.name} ({exc})") from exc
+            with member:
                 yield member
     else:
         with path.open("rb") as handle:
@@ -247,19 +264,34 @@ def open_source(path: Path) -> Iterator[IO[bytes]]:
 def read_lines(path: Path, encoding: str, stats: ParseStats) -> Iterator[tuple[int, str]]:
     """Yield ``(row_number, text)`` for every non-blank line of the file, one line at a time.
 
-    ``row_number`` is the 1-based physical line number. The line ending (``\n`` or ``\r\n``; the recall
-    file uses ``\r\n``) is removed; nothing else is trimmed, so trailing empty fields keep their tabs.
-    Blank lines are skipped and counted in ``stats.blank_lines``. Memory use is one line.
+        ``row_number`` is the 1-based physical line number. The line ending (``
+    `` or ``
+
+    ``; the recall
+        file uses ``
+
+    ``) is removed; nothing else is trimmed, so trailing empty fields keep their tabs.
+        Blank lines are skipped and counted in ``stats.blank_lines``. Memory use is one line.
+
+        Raises :class:`SourceFileError` when the source is not readable: a corrupt or truncated zip or a read
+        error, also in the middle of the stream, and a file without any data row (empty or only blank lines).
     """
+    yielded = False
     with open_source(path) as stream:
-        for number, raw in enumerate(stream, start=1):
-            if number == 1 and raw.startswith(_BOM):
-                raw = raw[len(_BOM) :]
-            text = decode_line(raw.rstrip(_LINE_END), encoding, stats)
-            if not text.strip():
-                stats.blank_lines += 1
-                continue
-            yield number, text
+        try:
+            for number, raw in enumerate(stream, start=1):
+                if number == 1 and raw.startswith(_BOM):
+                    raw = raw[len(_BOM) :]
+                text = decode_line(raw.rstrip(_LINE_END), encoding, stats)
+                if not text.strip():
+                    stats.blank_lines += 1
+                    continue
+                yielded = True
+                yield number, text
+        except _READ_ERRORS as exc:
+            raise SourceFileError(f"cannot read {path.name}: {exc}") from exc
+    if not yielded:
+        raise SourceFileError(f"{path.name}: file has no data rows")
 
 
 # --------------------------------------------------------------------------------------------------

@@ -22,6 +22,7 @@ from aletheia_data.ingestion.parse_common import (
     read_lines,
 )
 from aletheia_data.ingestion.parse_complaints import parse_complaints
+from aletheia_data.ingestion.parse_recalls import parse_recalls
 
 
 def test_FR_ING_02_zip_input_streamed_without_extracting(tmp_path: Path) -> None:
@@ -152,3 +153,77 @@ def test_FR_ING_02_parse_flag_and_count() -> None:
             parse_count(bad, "injuries", maximum=10)
     with pytest.raises(RowRejected, match="number out of range"):
         parse_count("11", "injuries", maximum=10)
+
+
+def _make_zip(path: Path, text: str) -> None:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("INNER.txt", text)
+
+
+def test_FR_ING_02_truncated_zip_raises_clear_error(tmp_path: Path) -> None:
+    good = tmp_path / "good.zip"
+    _make_zip(good, "a\tb\n" * 500)
+    truncated = tmp_path / "cut.zip"
+    truncated.write_bytes(good.read_bytes()[:-30])
+    with pytest.raises(SourceFileError, match="not a valid zip"):
+        list(read_lines(truncated, "auto", ParseStats()))
+    with pytest.raises(SourceFileError, match="not a valid zip"):
+        parse_complaints(truncated).collect()
+
+
+@pytest.mark.parametrize("name", ["junk.zip", "junk.bin"])
+def test_FR_ING_02_zip_signature_with_garbage_raises_clear_error(tmp_path: Path, name: str) -> None:
+    source = tmp_path / name
+    source.write_bytes(b"PK\x03\x04" + b"garbage" * 20)
+    with pytest.raises(SourceFileError, match="not a valid zip"):
+        list(read_lines(source, "auto", ParseStats()))
+
+
+def test_FR_ING_02_text_file_named_zip_raises_clear_error(tmp_path: Path) -> None:
+    source = tmp_path / "plain.zip"
+    source.write_text("a\tb\n", encoding="utf-8")
+    with pytest.raises(SourceFileError, match="not a valid zip"):
+        list(read_lines(source, "auto", ParseStats()))
+
+
+def test_FR_ING_02_corrupt_zip_member_raises_clear_error_mid_stream(tmp_path: Path) -> None:
+    # incompressible text so the deflate stream is long, then flip bytes in the middle of it
+    text = "".join(f"{(i * 2654435761) % 4294967296:x}\tvalue\n" for i in range(5000))
+    source = tmp_path / "bad.zip"
+    _make_zip(source, text)
+    data = bytearray(source.read_bytes())
+    middle = len(data) // 2
+    data[middle : middle + 40] = bytes(40)
+    source.write_bytes(bytes(data))
+    stats = ParseStats()
+    with pytest.raises(SourceFileError, match=r"cannot read bad.zip"):
+        list(read_lines(source, "auto", stats))
+    assert stats.blank_lines == 0
+
+
+def test_FR_ING_02_empty_file_raises_no_data_rows(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.txt"
+    empty.write_bytes(b"")
+    with pytest.raises(SourceFileError, match="file has no data rows"):
+        list(read_lines(empty, "auto", ParseStats()))
+    with pytest.raises(SourceFileError, match="file has no data rows"):
+        parse_complaints(empty).collect()
+    blank = tmp_path / "blank.txt"
+    blank.write_bytes(b"\n\r\n  \n")
+    with pytest.raises(SourceFileError, match="file has no data rows"):
+        list(read_lines(blank, "auto", ParseStats()))
+
+
+def test_FR_ING_02_empty_zip_member_raises_no_data_rows(tmp_path: Path) -> None:
+    source = tmp_path / "empty.zip"
+    _make_zip(source, "")
+    with pytest.raises(SourceFileError, match="file has no data rows"):
+        list(read_lines(source, "auto", ParseStats()))
+
+
+def test_FR_ING_02_missing_path_raises_eagerly_from_parsers(tmp_path: Path) -> None:
+    # no iteration needed: the error is raised when the parser is called
+    with pytest.raises(SourceFileError, match="not a file"):
+        parse_complaints(tmp_path / "absent.txt")
+    with pytest.raises(SourceFileError, match="not a file"):
+        parse_recalls(tmp_path / "absent.txt")
