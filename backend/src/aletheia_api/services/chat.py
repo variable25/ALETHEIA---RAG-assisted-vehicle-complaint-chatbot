@@ -47,10 +47,12 @@ from aletheia_api.api.schemas.chat import (
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
+from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.router import classify
 from aletheia_api.generation.small_talk import small_talk_reply
+from aletheia_api.generation.translate import Translation
 from aletheia_api.generation.validation import (
     SentenceSplitter,
     check_sentence,
@@ -88,9 +90,15 @@ class SseEvent:
 
 
 class Retriever(Protocol):
+    async def ensure_matching_records(self, filters: Filters) -> None: ...
+
     async def retrieve(
         self, q: str, q_en: str | None, filters: Filters, cfg: RetrievalSettings | None = None
     ) -> list[ScoredChunk]: ...
+
+
+class Translator(Protocol):
+    async def translate(self, question: str, version: str) -> Translation | None: ...
 
 
 class Ranker(Protocol):
@@ -184,6 +192,7 @@ class ChatService:
         config: Callable[[], PipelineConfig],
         count_records: Callable[[Filters], int],
         coverage: Callable[[], CoverageInfo | None] = _no_coverage,
+        translator: Translator | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -193,6 +202,7 @@ class ChatService:
         self._config = config
         self._count_records = count_records
         self._coverage = coverage
+        self._translator = translator
 
     async def stream(self, request: ChatRequest, trace_id: str) -> AsyncGenerator[SseEvent, None]:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
@@ -201,7 +211,11 @@ class ChatService:
         # FR-GEN-09: small talk is decided first, with no retrieval, no LLM call and no trace spans.
         # The reply language is the one the words show; otherwise the UI language (BE-06 detects it properly).
         route = classify(request.question)
-        language: Language = (route.language if route.category else None) or request.ui_language or "en"
+        # FR-LANG-01: the question's own language; a mixed or unclear one follows the UI language.
+        ui_language: Language = request.ui_language or "en"
+        language: Language = (route.language if route.category else None) or detect_language(
+            request.question, ui_language
+        )
         yield SseEvent(
             "meta",
             MetaEvent(
@@ -246,7 +260,21 @@ class ChatService:
     async def _answer(
         self, question: str, filters: Filters, language: Language, cfg: PipelineConfig
     ) -> AsyncGenerator[SseEvent, None]:
-        candidates = await self._retriever.retrieve(question, None, filters, cfg.retrieval)
+        # UC-02 4a: filters that match nothing end here, before the translation (an LLM call) and any search.
+        await self._retriever.ensure_matching_records(filters)
+        usage = _Usage()
+        q_en: str | None = None
+        if language == "de" and self._translator is not None:
+            # FR-LANG-03: the full-text index is English; the vector search keeps the German question.
+            translation = await self._translator.translate(
+                question, cfg.prompt_versions.get("translate", "v1")
+            )
+            if translation is not None:
+                q_en = translation.text
+                usage.input_tokens += translation.input_tokens
+                usage.output_tokens += translation.output_tokens
+                usage.cost_eur += translation.cost_eur
+        candidates = await self._retriever.retrieve(question, q_en, filters, cfg.retrieval)
         ranked = await self._ranker.run(question, candidates, cfg.retrieval)
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []
 
@@ -264,7 +292,7 @@ class ChatService:
 
         system_prompt = self._prompts.get("answer", cfg.prompt_versions["answer"])
         outcome: _Outcome | None = None
-        async with aclosing(self._generate(system_prompt, question, language, sources, cfg)) as steps:
+        async with aclosing(self._generate(system_prompt, question, language, sources, cfg, usage)) as steps:
             async for step in steps:
                 if isinstance(step, _Outcome):
                     outcome = step
@@ -320,6 +348,7 @@ class ChatService:
         language: Language,
         sources: list[PromptSource],
         cfg: PipelineConfig,
+        usage: _Usage,
     ) -> AsyncGenerator[SseEvent | _Outcome, None]:
         """Stream the answer sentence by sentence through the FR-GEN-03 checks; ends with an ``_Outcome``.
 
@@ -329,7 +358,6 @@ class ChatService:
         """
         flags: list[Flag] = []
         delivered: list[str] = []
-        usage = _Usage()
         attempt = 0
         insufficient = False
         while True:

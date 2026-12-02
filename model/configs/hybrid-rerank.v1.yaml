@@ -29,5 +29,6 @@ similarity_threshold: 0.40    # best cosine similarity; used when the reranker i
 # --- generation (FR-GEN-07: prompts are versioned files in model/prompts, referenced here) ---
 prompt_versions:
   answer: v1
+  translate: v1
 temperature: 0.2
 max_answer_tokens: 600

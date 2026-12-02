@@ -77,6 +77,11 @@ class HybridRetriever:
         self._llm = llm
         self._settings_provider = settings_provider
 
+    async def ensure_matching_records(self, filters: Filters) -> None:
+        """Raise ``NoMatchingRecordsError`` when the filters match no record (UC-02 4a)."""
+        if not await asyncio.to_thread(self._repo.allowed_exists, filters):
+            raise NoMatchingRecordsError("no records match the filters")
+
     async def retrieve(
         self,
         q: str,

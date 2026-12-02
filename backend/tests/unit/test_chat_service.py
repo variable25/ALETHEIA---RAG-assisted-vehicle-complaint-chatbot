@@ -20,6 +20,7 @@ from aletheia_api.generation.context import PromptSource
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text
 from aletheia_api.generation.small_talk import small_talk_reply
+from aletheia_api.generation.translate import Translation
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
@@ -86,11 +87,17 @@ class FakeRetriever:
     def __init__(self, result: list[ScoredChunk] | Exception) -> None:
         self.result = result
         self.calls: list[tuple[str, Filters]] = []
+        self.q_en: list[str | None] = []
+
+    async def ensure_matching_records(self, filters: Filters) -> None:
+        if isinstance(self.result, NoMatchingRecordsError):
+            raise self.result
 
     async def retrieve(
         self, q: str, q_en: str | None, filters: Filters, cfg: RetrievalSettings | None = None
     ) -> list[ScoredChunk]:
         self.calls.append((q, filters))
+        self.q_en.append(q_en)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -216,7 +223,9 @@ async def test_FR_GEN_05_answer_events_are_meta_tokens_sources_done_in_that_orde
 async def test_FR_GEN_05_meta_carries_ids_trace_language_and_applied_filters() -> None:
     conversation = uuid.uuid4()
     events = await Rig().run(
-        conversation_id=str(conversation), ui_language="de", filters={"make": "ford", "year_from": 2021}
+        conversation_id=str(conversation),
+        question="Warum fallen die Bremsen aus?",
+        filters={"make": "ford", "year_from": 2021},
     )
     meta = data(events, "meta")
     assert meta["conversation_id"] == str(conversation)
@@ -269,10 +278,10 @@ async def test_FR_GEN_02_sources_split_into_cited_and_also_retrieved_cards() -> 
 
 async def test_FR_GEN_01_generator_receives_question_language_numbered_sources_and_config_values() -> None:
     rig = Rig()
-    await rig.run(ui_language="de")
+    await rig.run(question="Warum fallen die Bremsen aus?")
     call = rig.generator.calls[0]
 
-    assert call["question"] == "Why do the brakes fail?"
+    assert call["question"] == "Warum fallen die Bremsen aus?"
     assert call["language"] == "de"
     assert [s.n for s in call["sources"]] == [1, 2, 3]
     assert (call["max_tokens"], call["temperature"]) == (600, 0.2)
@@ -343,7 +352,8 @@ async def test_FR_RET_04_below_threshold_refuses_without_calling_the_llm() -> No
 @pytest.mark.parametrize("language", ["en", "de"])
 async def test_FR_GEN_04_refusal_text_follows_the_answer_language(language: str) -> None:
     rig = Rig(rank=ranked([], refuse=True, reason="no_candidates"))
-    events = await rig.run(ui_language=language)
+    question = {"en": "Why do the brakes fail?", "de": "Warum fallen die Bremsen aus?"}[language]
+    events = await rig.run(question=question)
     token = next(e for e in events if e.event == "token")
     assert token.data.text == refusal_text(language, None)  # type: ignore[attr-defined]
 
@@ -720,7 +730,7 @@ async def test_FR_GEN_04_two_suggestions_from_the_users_filters() -> None:
 
 
 async def test_FR_GEN_04_suggestions_and_text_follow_the_language() -> None:
-    events = await refusing().run(ui_language="de")
+    events = await refusing().run(question="Warum fallen die Bremsen aus?")
     suggestions = data(events, "sources")["no_sources"]["suggestions"]
     assert suggestions[0].startswith("Gibt es Rückrufe für")
     token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
@@ -803,3 +813,111 @@ async def test_FR_GEN_04_the_answer_prompt_tells_the_model_the_exact_marker() ->
     rig = Rig()
     await rig.run()
     assert "reply with exactly [NO_ANSWER]" in rig.generator.calls[0]["system"]
+
+
+# --- FR-LANG: language and translation through the service --------------------------------------
+
+
+class FakeTranslator:
+    def __init__(self, result: Translation | None) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    async def translate(self, question: str, version: str) -> Translation | None:
+        self.calls.append((question, version))
+        return self.result
+
+
+GERMAN_QUESTION = "Gibt es Bremsen-Rückrufe für den Ford F-150?"
+
+
+def with_translator(rig: Rig, translator: FakeTranslator) -> Rig:
+    rig.service._translator = translator  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+async def test_FR_LANG_03_german_question_is_translated_for_the_fulltext_search_only() -> None:
+    rig = Rig()
+    translator = FakeTranslator(
+        Translation("Are there brake recalls for the Ford F-150?", 40, 12, Decimal("0.0003"))
+    )
+    await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+
+    assert translator.calls == [(GERMAN_QUESTION, "v1")]
+    assert rig.retriever.calls[0][0] == GERMAN_QUESTION  # vector search: the original question
+    assert rig.retriever.q_en == ["Are there brake recalls for the Ford F-150?"]  # full-text: English
+
+
+async def test_FR_LANG_03_english_question_is_not_translated() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    await with_translator(rig, translator).run(question="Are there brake recalls for the Ford F-150?")
+    assert translator.calls == []
+    assert rig.retriever.q_en == [None]
+
+
+async def test_FR_LANG_03_failed_translation_still_answers_with_the_original_text() -> None:
+    rig = Rig()
+    translator = FakeTranslator(None)
+    events = await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+
+    assert rig.retriever.q_en == [None]
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_LANG_03_translation_tokens_and_cost_are_counted_in_the_usage() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("Are there recalls?", 40, 12, Decimal("0.0003")))
+    done = data(await with_translator(rig, translator).run(question=GERMAN_QUESTION), "done")
+    assert done["usage"] == {"input_tokens": 140, "output_tokens": 32, "cost_eur": 0.0023}
+
+
+async def test_FR_LANG_03_filters_matching_nothing_stop_before_the_translation_call() -> None:
+    rig = Rig(retrieved=NoMatchingRecordsError("none"))
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    events = await with_translator(rig, translator).run(question=GERMAN_QUESTION, filters={"make": "NOPE"})
+
+    assert names(events) == ["meta", "error"]
+    assert translator.calls == []  # UC-02 4a: no model call at all
+
+
+async def test_FR_LANG_03_small_talk_is_never_translated() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    await with_translator(rig, translator).run(question="Hallo, was kannst du?")
+    assert translator.calls == []
+
+
+async def test_FR_LANG_03_the_translation_prompt_version_comes_from_the_config() -> None:
+    rig = Rig()
+    translator = FakeTranslator(None)
+    rig.service._config = lambda: CONFIG.model_copy(  # pyright: ignore[reportPrivateUsage]
+        update={"prompt_versions": {"answer": "v1", "translate": "v7"}}
+    )
+    await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+    assert translator.calls[0][1] == "v7"
+
+
+async def test_FR_LANG_02_answer_language_is_the_language_of_the_question_not_the_ui() -> None:
+    rig = Rig()
+    events = await rig.run(question=GERMAN_QUESTION, ui_language="en")
+    assert data(events, "meta")["answer_language"] == "de"
+    assert rig.generator.calls[0]["language"] == "de"
+
+    english = await Rig().run(question="Are there brake recalls for the Ford F-150?", ui_language="de")
+    assert data(english, "meta")["answer_language"] == "en"
+
+
+async def test_FR_LANG_01_unclear_question_follows_the_ui_language() -> None:
+    events = await Rig().run(question="Ford F-150 brakes", ui_language="de")
+    assert data(events, "meta")["answer_language"] == "de"
+    events = await Rig().run(question="Ford F-150 brakes")
+    assert data(events, "meta")["answer_language"] == "en"
+
+
+async def test_FR_LANG_02_german_refusal_is_in_german_with_german_suggestions() -> None:
+    rig = refusing()
+    events = await rig.run(question=GERMAN_QUESTION)
+    no_sources = data(events, "sources")["no_sources"]
+    assert no_sources["suggestions"][0].startswith("Gibt es Rückrufe")
+    assert "nicht beantworten" in next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]

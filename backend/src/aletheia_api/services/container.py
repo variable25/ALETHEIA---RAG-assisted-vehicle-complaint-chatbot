@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from aletheia_api.generation.answer import AnswerGenerator
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import CoverageCache
+from aletheia_api.generation.translate import QuestionTranslator
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
@@ -35,15 +36,17 @@ def build_chat_service(settings: Settings) -> tuple[ChatService, Any]:
     # decides per question whether it is used, so activating another config needs no restart.
     reranker = create_reranker(config.retrieval.model_copy(update={"reranker_on": True}))
     llm = LLMClient(chat=OllamaChat(), embedder=BgeM3Embedder(), reranker=reranker)
+    prompts = PromptStore(settings.prompts_dir)
     service = ChatService(
         retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
         ranker=RerankStage(llm),
         records=records,
         generator=AnswerGenerator(llm),
-        prompts=PromptStore(settings.prompts_dir),
+        prompts=prompts,
         config=lambda: config,
         count_records=chunks.count_allowed_records,
         coverage=CoverageCache(records.get_coverage).get,
+        translator=QuestionTranslator(llm, prompts),
     )
     return service, pool
 
