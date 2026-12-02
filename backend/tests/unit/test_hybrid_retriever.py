@@ -230,6 +230,7 @@ async def test_FR_RET_02_list_sizes_come_from_config() -> None:
         k_fts=9,
         rrf_k=10,
         rerank_candidates=3,
+        rerank_top_n=3,
         chunking_strategy="alt-v2",
         embedding_model="other-model",
         hnsw_ef_search=77,

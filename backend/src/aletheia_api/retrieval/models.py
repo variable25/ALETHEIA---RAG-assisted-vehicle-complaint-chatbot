@@ -11,11 +11,12 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ChunkSource = Literal["vector", "fts", "exact", "fused"]
 RetrievalMode = Literal["vector", "fts", "hybrid"]
 FtsMatch = Literal["any", "all"]
+RerankerDevice = Literal["auto", "cpu", "cuda"]
 
 
 class NoMatchingRecordsError(Exception):
@@ -97,17 +98,23 @@ class ScoredChunk:
     fts_rank: int | None = None
     vector_score: float | None = None
     fts_score: float | None = None
+    rerank_score: float | None = None
     text: str = ""
     start_offset: int = 0
     end_offset: int = 0
 
 
 class RetrievalSettings(BaseModel):
-    """Retrieval settings taken from the active pipeline config."""
+    """Retrieval settings taken from the active pipeline config.
+
+    Field names follow the keys of the YAML files in ``model/configs`` (``retrieval_mode`` is also
+    accepted as ``mode``). Keys that belong to other stages (prompts, generation model, ...) are
+    ignored here.
+    """
 
     model_config = ConfigDict(frozen=True)
 
-    mode: RetrievalMode = "hybrid"
+    mode: RetrievalMode = Field(default="hybrid", validation_alias=AliasChoices("retrieval_mode", "mode"))
     k_vector: int = Field(default=50, ge=1, le=500)
     k_fts: int = Field(default=50, ge=1, le=500)
     rrf_k: int = Field(default=60, ge=1, le=1000)
@@ -121,3 +128,20 @@ class RetrievalSettings(BaseModel):
     fts_match: FtsMatch = "any"
     exact_match_boost: bool = True
     max_exact_chunks: int = Field(default=6, ge=1, le=30)
+
+    # --- reranking and relevance threshold (FR-RET-03, FR-RET-04) -------------------------------
+    reranker_on: bool = True
+    reranker_device: RerankerDevice = "auto"  # used when the reranker is built (create_reranker)
+    rerank_top_n: int = Field(default=6, ge=3, le=10)
+    rerank_timeout_s: float = Field(default=2.0, gt=0, le=10)
+    # Best reranker score (0..1, sigmoid of the logit) below which the question is refused.
+    relevance_threshold: float = Field(default=0.0, ge=0, le=1)
+    # Best cosine similarity below which the question is refused when no reranker score exists
+    # (reranker off or fallen back to the fused order).
+    similarity_threshold: float = Field(default=0.0, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _top_n_fits_candidates(self) -> RetrievalSettings:
+        if self.rerank_top_n > self.rerank_candidates:
+            raise ValueError("rerank_top_n must not exceed rerank_candidates")
+        return self

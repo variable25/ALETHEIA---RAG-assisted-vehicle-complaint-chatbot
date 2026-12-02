@@ -1,0 +1,25 @@
+# Pipeline config "hybrid" v1: the same retrieval without the reranker (FR-RET-03 AC 1 compares both).
+# Cheap option for a deployed server without a GPU. Same versioning rule as hybrid-rerank.v1.yaml.
+name: hybrid
+version: 1
+
+# --- retrieval (FR-RET-02) ---
+chunking_strategy: default-v1
+embedding_model: bge-m3
+retrieval_mode: hybrid
+k_vector: 50
+k_fts: 50
+rrf_k: 60
+fts_match: any
+
+# --- reranking (FR-RET-03): off, the fused order goes to generation ---
+reranker_on: false
+reranker_device: auto
+rerank_candidates: 30
+rerank_top_n: 6
+rerank_timeout_s: 2.0
+
+# --- relevance threshold (FR-RET-04) ---
+# PROVISIONAL: to be chosen from eval data, not guessed.
+relevance_threshold: 0.05
+similarity_threshold: 0.40    # without a reranker the best cosine similarity is compared with this
