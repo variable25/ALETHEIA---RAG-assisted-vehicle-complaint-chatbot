@@ -1,0 +1,504 @@
+"""ChatService events and the POST /v1/chat stream (FR-GEN-01/02/05, FR-RET-01/04, SRS 6.2)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from aletheia_api.api.schemas.chat import ChatRequest
+from aletheia_api.app import create_app
+from aletheia_api.generation.answer import Finished, TextDelta
+from aletheia_api.generation.context import PromptSource
+from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.platform.pipeline_config import PipelineConfig
+from aletheia_api.platform.settings import Settings
+from aletheia_api.repositories.record_repo import RecordInfo
+from aletheia_api.retrieval.models import (
+    Filters,
+    NoMatchingRecordsError,
+    RetrievalSettings,
+    ScoredChunk,
+)
+from aletheia_api.retrieval.rerank import RankedContext
+from aletheia_api.services.chat import REFUSAL_TEXT, ChatService, SseEvent
+from aletheia_model import LLMTimeoutError, LLMUnavailableError
+
+PROMPTS = Path(__file__).resolve().parents[3] / "model" / "prompts"
+CONFIG = PipelineConfig(
+    name="test", version=1, retrieval=RetrievalSettings(), prompt_versions={"answer": "v1"}
+)
+
+
+def chunk(n: int, record: str | None = None) -> ScoredChunk:
+    return ScoredChunk(
+        chunk_id=uuid.UUID(int=n),
+        record_id=record or f"recall:R{n}",
+        score=0.5,
+        source="fused",
+        rerank_score=0.9 - n / 100,
+        text=f"Text of chunk {n}. " * 20,
+        start_offset=10 * n,
+        end_offset=10 * n + 5,
+    )
+
+
+def info(n: int) -> RecordInfo:
+    return RecordInfo(
+        record_id=f"recall:R{n}",
+        type="recall",
+        source_id=f"R{n}",
+        title=f"Title {n}",
+        vehicle_summary="Ford F-150 · 2022",
+        makes=["Ford"],
+        models=["F-150"],
+        years=[2022],
+        components=["Brakes"],
+    )
+
+
+def ranked(chunks: list[ScoredChunk], **kwargs: Any) -> RankedContext:
+    base: dict[str, Any] = {
+        "chunks": chunks,
+        "refuse": False,
+        "reason": None,
+        "best_score": 0.9,
+        "score_kind": "rerank",
+        "threshold": 0.05,
+        "reranked": True,
+        "rerank_fallback": False,
+        "fallback_reason": None,
+        "duration_ms": 1,
+    }
+    return RankedContext(**{**base, **kwargs})
+
+
+class FakeRetriever:
+    def __init__(self, result: list[ScoredChunk] | Exception) -> None:
+        self.result = result
+        self.calls: list[tuple[str, Filters]] = []
+
+    async def retrieve(
+        self, q: str, q_en: str | None, filters: Filters, cfg: RetrievalSettings | None = None
+    ) -> list[ScoredChunk]:
+        self.calls.append((q, filters))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class FakeRanker:
+    def __init__(self, result: RankedContext) -> None:
+        self.result = result
+        self.calls = 0
+
+    async def run(
+        self, question: str, candidates: list[ScoredChunk], cfg: RetrievalSettings
+    ) -> RankedContext:
+        self.calls += 1
+        return self.result
+
+
+class FakeRecords:
+    def __init__(self, infos: dict[str, RecordInfo]) -> None:
+        self.infos = infos
+
+    def get_infos(self, record_ids: list[str]) -> dict[str, RecordInfo]:
+        return {r: self.infos[r] for r in record_ids if r in self.infos}
+
+
+class FakeGenerator:
+    def __init__(self, parts: list[TextDelta | Finished], error: Exception | None = None) -> None:
+        self.parts = parts
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def stream(
+        self,
+        system_prompt: str,
+        question: str,
+        language: str,
+        sources: list[PromptSource],
+        max_tokens: int,
+        temperature: float,
+    ) -> AsyncGenerator[TextDelta | Finished, None]:
+        self.calls.append(
+            {
+                "system": system_prompt,
+                "question": question,
+                "language": language,
+                "sources": sources,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            }
+        )
+        try:
+            written = ""
+            for part in self.parts:
+                if isinstance(part, TextDelta):
+                    written += part.text
+                    yield part
+                else:
+                    yield replace(part, text=written)  # like AnswerGenerator: the full text of the deltas
+                if self.error is not None and isinstance(part, TextDelta):
+                    raise self.error
+        finally:
+            self.closed = True
+
+
+def finished(text: str) -> Finished:
+    return Finished(text, 100, 20, Decimal("0.002"))
+
+
+class Rig:
+    def __init__(
+        self,
+        retrieved: list[ScoredChunk] | Exception | None = None,
+        rank: RankedContext | None = None,
+        generator: FakeGenerator | None = None,
+        count: int = 1234,
+    ) -> None:
+        chunks = [chunk(1), chunk(2), chunk(3)]
+        self.retriever = FakeRetriever(retrieved if retrieved is not None else chunks)
+        self.ranker = FakeRanker(rank if rank is not None else ranked(chunks))
+        self.generator = generator or FakeGenerator(
+            [TextDelta("Brakes may fail [2]. "), TextDelta("See the recall [2][9]."), finished("")]
+        )
+        self.service = ChatService(
+            retriever=self.retriever,
+            ranker=self.ranker,
+            records=FakeRecords({f"recall:R{n}": info(n) for n in (1, 2, 3)}),
+            generator=self.generator,
+            prompts=PromptStore(PROMPTS),
+            config=lambda: CONFIG,
+            count_records=lambda filters: count,
+        )
+
+    async def run(self, **request: Any) -> list[SseEvent]:
+        body = ChatRequest(**{"question": "Why do the brakes fail?", **request})
+        return [event async for event in self.service.stream(body, trace_id="trace-1")]
+
+
+def names(events: list[SseEvent]) -> list[str]:
+    return [e.event for e in events]
+
+
+def data(events: list[SseEvent], name: str) -> dict[str, Any]:
+    return next(e.data.model_dump(mode="json") for e in events if e.event == name)
+
+
+# --- answer path ------------------------------------------------------------------------------
+
+
+async def test_FR_GEN_05_answer_events_are_meta_tokens_sources_done_in_that_order() -> None:
+    rig = Rig()
+    events = await rig.run()
+
+    assert names(events) == ["meta", "token", "token", "sources", "done"]
+    assert [e.data.text for e in events if e.event == "token"] == [  # type: ignore[attr-defined]
+        "Brakes may fail [2]. ",
+        "See the recall [2][9].",
+    ]
+
+
+async def test_FR_GEN_05_meta_carries_ids_trace_language_and_applied_filters() -> None:
+    conversation = uuid.uuid4()
+    events = await Rig().run(
+        conversation_id=str(conversation), ui_language="de", filters={"make": "ford", "year_from": 2021}
+    )
+    meta = data(events, "meta")
+    assert meta["conversation_id"] == str(conversation)
+    assert uuid.UUID(meta["message_id"])
+    assert meta["trace_id"] == "trace-1"
+    assert meta["answer_language"] == "de"
+    assert meta["filters"]["make"] == "FORD"
+
+
+async def test_FR_GEN_05_new_conversation_gets_an_id_and_default_language_is_english() -> None:
+    meta = data(await Rig().run(), "meta")
+    assert uuid.UUID(meta["conversation_id"])
+    assert meta["answer_language"] == "en"
+
+
+async def test_FR_GEN_02_done_maps_cited_numbers_to_record_chunk_and_offsets() -> None:
+    events = await Rig().run()
+    done = data(events, "done")
+
+    assert done["answer_type"] == "answer"
+    assert done["citations"] == [
+        {
+            "n": 2,
+            "record_id": "recall:R2",
+            "chunk_id": str(uuid.UUID(int=2)),
+            "offsets": [20, 25],
+        }
+    ]  # [9] does not exist in the source list and is not mapped (BE-10 validates it)
+    assert done["flags"] == []
+    assert done["usage"] == {"input_tokens": 100, "output_tokens": 20, "cost_eur": 0.002}
+
+
+async def test_FR_GEN_02_sources_split_into_cited_and_also_retrieved_cards() -> None:
+    sources = data(await Rig().run(), "sources")
+
+    assert [c["n"] for c in sources["cited"]] == [2]
+    card = sources["cited"][0]
+    assert card["record_id"] == "recall:R2"
+    assert card["type"] == "recall"
+    assert card["title"] == "Title 2"
+    assert card["vehicle_summary"] == "Ford F-150 · 2022"
+    assert card["components"] == ["Brakes"]
+    assert card["offsets"] == [20, 25]
+    assert card["score"] == pytest.approx(0.88)
+    assert len(card["excerpt"]) <= 160
+    assert [c["record_id"] for c in sources["also_retrieved"]] == ["recall:R1", "recall:R3"]
+    assert all(c["n"] is None for c in sources["also_retrieved"])
+    assert sources["no_sources"] is None
+
+
+async def test_FR_GEN_01_generator_receives_question_language_numbered_sources_and_config_values() -> None:
+    rig = Rig()
+    await rig.run(ui_language="de")
+    call = rig.generator.calls[0]
+
+    assert call["question"] == "Why do the brakes fail?"
+    assert call["language"] == "de"
+    assert [s.n for s in call["sources"]] == [1, 2, 3]
+    assert (call["max_tokens"], call["temperature"]) == (600, 0.2)
+    assert "ONLY the sources" in call["system"]  # the prompt version named in the config
+
+
+async def test_FR_RET_01_filters_reach_the_retriever() -> None:
+    rig = Rig()
+    await rig.run(filters={"make": "Ford", "model": "F-150"})
+    assert rig.retriever.calls[0][1] == Filters(make="FORD", model="F-150")
+
+
+async def test_FR_RET_03_rerank_fallback_is_a_flag_in_done() -> None:
+    rig = Rig(rank=ranked([chunk(1)], rerank_fallback=True, fallback_reason="timeout", reranked=False))
+    done = data(await rig.run(), "done")
+    assert done["flags"] == ["rerank_fallback"]
+
+
+async def test_FR_GEN_02_answer_without_a_valid_marker_has_no_citations() -> None:
+    rig = Rig(generator=FakeGenerator([TextDelta("No markers here."), finished("")]))
+    events = await rig.run()
+    assert data(events, "done")["citations"] == []
+    assert data(events, "sources")["cited"] == []
+    assert len(data(events, "sources")["also_retrieved"]) == 3
+
+
+async def test_FR_GEN_01_records_that_vanished_are_not_sent_to_the_model() -> None:
+    chunks = [chunk(1), chunk(7)]  # record R7 is not in the database any more
+    rig = Rig(retrieved=chunks, rank=ranked(chunks))
+    await rig.run()
+    assert [s.info.record_id for s in rig.generator.calls[0]["sources"]] == ["recall:R1"]
+
+
+async def test_FR_GEN_01_when_every_record_vanished_the_answer_is_a_refusal_without_the_llm() -> None:
+    chunks = [chunk(7)]
+    rig = Rig(retrieved=chunks, rank=ranked(chunks))
+    events = await rig.run()
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert rig.generator.calls == []
+
+
+# --- refusal ----------------------------------------------------------------------------------
+
+
+async def test_FR_RET_04_below_threshold_refuses_without_calling_the_llm() -> None:
+    rig = Rig(rank=ranked([], refuse=True, reason="below_threshold", best_score=0.02, threshold=0.05))
+    events = await rig.run()
+
+    assert names(events) == ["meta", "token", "sources", "done"]
+    assert rig.generator.calls == []
+    sources = data(events, "sources")
+    assert sources["cited"] == [] and sources["also_retrieved"] == []
+    assert sources["no_sources"] == {
+        "records_searched": 1234,
+        "best_score": 0.02,
+        "threshold": 0.05,
+        "llm_called": False,
+        "nearest": [],
+        "suggestions": [],
+    }
+    done = data(events, "done")
+    assert done["answer_type"] == "refusal"
+    assert done["citations"] == []
+
+
+@pytest.mark.parametrize("language", ["en", "de"])
+async def test_FR_GEN_04_refusal_text_follows_the_answer_language(language: str) -> None:
+    rig = Rig(rank=ranked([], refuse=True, reason="no_candidates"))
+    events = await rig.run(ui_language=language)
+    token = next(e for e in events if e.event == "token")
+    assert token.data.text == REFUSAL_TEXT[language]  # type: ignore[attr-defined]
+
+
+# --- errors -----------------------------------------------------------------------------------
+
+
+async def test_FR_RET_01_filters_matching_nothing_give_an_error_event_before_any_llm_call() -> None:
+    rig = Rig(retrieved=NoMatchingRecordsError("none"))
+    events = await rig.run(filters={"make": "NOPE"})
+
+    assert names(events) == ["meta", "error"]
+    error = data(events, "error")
+    assert error["code"] == "no_matching_records"
+    assert error["trace_id"] == "trace-1"
+    assert rig.ranker.calls == 0
+    assert rig.generator.calls == []
+
+
+async def test_FR_GEN_05_llm_timeout_before_text_is_an_error_event() -> None:
+    rig = Rig(generator=FakeGenerator([]))
+
+    async def boom(*args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:
+        raise LLMTimeoutError("slow")
+        yield  # pragma: no cover
+
+    rig.service._generator = type("G", (), {"stream": staticmethod(boom)})()  # pyright: ignore[reportPrivateUsage]
+    events = await rig.run()
+    assert names(events) == ["meta", "error"]
+    assert data(events, "error")["code"] == "llm_timeout"
+
+
+async def test_FR_GEN_05_failure_after_the_first_token_replaces_done_with_an_error() -> None:
+    generator = FakeGenerator([TextDelta("Partial "), finished("Partial")], error=LLMUnavailableError("down"))
+    events = await Rig(generator=generator).run()
+
+    assert names(events) == ["meta", "token", "error"]  # no sources, no done: the partial answer is not kept
+    assert data(events, "error")["code"] == "llm_unavailable"
+    assert generator.closed is True
+
+
+async def test_FR_GEN_05_unexpected_failure_is_an_internal_error_without_details() -> None:
+    rig = Rig(retrieved=RuntimeError("password=secret host=db"))
+    events = await rig.run()
+    error = data(events, "error")
+    assert error["code"] == "internal_error"
+    assert "secret" not in json.dumps(error)
+
+
+# --- Stop -------------------------------------------------------------------------------------
+
+
+async def test_FR_GEN_05_closing_the_stream_closes_the_generator_so_the_llm_call_is_cancelled() -> None:
+    generator = FakeGenerator([TextDelta("a"), TextDelta("b"), finished("ab")])
+    events = Rig(generator=generator).service.stream(ChatRequest(question="q"), "t")
+    assert (await anext(events)).event == "meta"
+    assert (await anext(events)).event == "token"
+    await events.aclose()  # the browser closed the connection (Stop)
+    assert generator.closed is True
+
+
+# --- HTTP: contract of POST /v1/chat ----------------------------------------------------------
+
+
+def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
+    out: list[tuple[str, dict[str, Any]]] = []
+    for block in body.replace("\r\n", "\n").strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.split("\n") if ": " in line)
+        if "event" in fields:
+            out.append((fields["event"], json.loads(fields["data"])))
+    return out
+
+
+@pytest.fixture
+def make_client() -> Callable[[Rig], httpx.AsyncClient]:
+    def factory(rig: Rig) -> httpx.AsyncClient:
+        app = create_app(
+            Settings(_env_file=None),  # type: ignore[call-arg]
+            readiness_checks={},
+            chat_service=rig.service,
+        )
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+        )
+
+    return factory
+
+
+async def test_FR_GEN_05_http_answer_is_an_event_stream_with_the_contract_events(
+    make_client: Callable[[Rig], httpx.AsyncClient],
+) -> None:
+    async with make_client(Rig()) as client:
+        response = await client.post(
+            "/v1/chat", json={"question": "Why do the brakes fail?"}, headers={"X-Request-ID": "req-42"}
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = parse_sse(response.text)
+    assert [name for name, _ in events] == ["meta", "token", "token", "sources", "done"]
+    assert events[0][1]["trace_id"] == "req-42"
+    assert events[-1][1]["answer_type"] == "answer"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"question": ""},
+        {"question": "   "},
+        {"question": "x" * 1001},
+        {"question": "ok", "ui_language": "fr"},
+        {"question": "ok", "filters": {"year_from": 1999}},
+        {"question": "ok", "conversation_id": "not-a-uuid"},
+        {"question": "ok", "unknown_field": 1},
+    ],
+)
+async def test_NFR_SEC_04_invalid_chat_requests_are_400_validation_errors(
+    make_client: Callable[[Rig], httpx.AsyncClient], body: dict[str, Any]
+) -> None:
+    async with make_client(Rig()) as client:
+        response = await client.post("/v1/chat", json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "validation_error"
+
+
+async def test_FR_RET_01_http_filters_matching_nothing_stream_meta_then_error(
+    make_client: Callable[[Rig], httpx.AsyncClient],
+) -> None:
+    async with make_client(Rig(retrieved=NoMatchingRecordsError("none"))) as client:
+        response = await client.post("/v1/chat", json={"question": "q"})
+    assert response.status_code == 200
+    assert [name for name, _ in parse_sse(response.text)] == ["meta", "error"]
+
+
+async def test_FR_GEN_05_disconnect_mid_stream_stops_the_generator(
+    make_client: Callable[[Rig], httpx.AsyncClient],
+) -> None:
+    release = asyncio.Event()
+
+    class Slow(FakeGenerator):
+        async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:  # type: ignore[override]
+            try:
+                yield TextDelta("first ")
+                await release.wait()
+                yield finished("first")
+            finally:
+                self.closed = True
+
+    generator = Slow([])
+    service = Rig(generator=generator).service
+    events = service.stream(ChatRequest(question="q"), "t")
+    task = asyncio.create_task(_drain(events))
+    await asyncio.sleep(0.05)
+    task.cancel()  # what the server does when the client goes away
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert generator.closed is True
+
+
+async def _drain(events: AsyncGenerator[SseEvent, None]) -> None:
+    async for _ in events:
+        pass

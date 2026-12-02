@@ -1,7 +1,7 @@
 # Pipeline config "hybrid-rerank" v1 (FR-ADM-03). The default active config (ACTIVE_CONFIG).
 # Versions are immutable once an eval run has used them: change a value by adding v2, not by editing.
-# This file holds the retrieval and reranking keys (BE-04, BE-05). Prompt versions, generation model,
-# temperature and answer length are added with BE-08 / BE-16, before the first eval run uses it.
+# Retrieval and reranking keys (BE-04, BE-05) and generation keys (BE-08). The generation model comes
+# from the environment (OLLAMA_CHAT_MODEL, MISTRAL_CHAT_MODEL) until BE-16 adds it here.
 name: hybrid-rerank
 version: 1
 
@@ -25,3 +25,9 @@ rerank_timeout_s: 2.0
 # PROVISIONAL: to be chosen from eval data, not guessed. Refuse before the LLM when the best score is lower.
 relevance_threshold: 0.05     # best reranker score (0..1)
 similarity_threshold: 0.40    # best cosine similarity; used when the reranker is off or fell back
+
+# --- generation (FR-GEN-07: prompts are versioned files in model/prompts, referenced here) ---
+prompt_versions:
+  answer: v1
+temperature: 0.2
+max_answer_tokens: 600

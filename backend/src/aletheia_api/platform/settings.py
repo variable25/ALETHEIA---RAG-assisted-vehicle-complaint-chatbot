@@ -38,6 +38,9 @@ class Settings(BaseSettings):
 
     ollama_base_url: str = "http://localhost:11434"
     active_config: str = "hybrid-rerank.v1"
+    # Folders of the versioned config and prompt files (relative to the working directory = repo root).
+    config_dir: str = "model/configs"
+    prompts_dir: str = "model/prompts"
     session_secret: SecretStr = SecretStr("")
 
     def database_dsn(self, **extra: str | int) -> str:

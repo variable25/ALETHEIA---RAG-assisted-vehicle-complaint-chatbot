@@ -27,6 +27,7 @@ import pytest
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.models import (
     Filters,
@@ -465,3 +466,35 @@ def test_NFR_SEC_03_api_role_can_search_but_not_modify_source_tables(api_setting
                 conn.execute(statement)  # type: ignore[arg-type]
     finally:
         pool.close()
+
+
+# --- BE-08: record details for the prompt and the source cards ----------------------------------
+
+
+def test_FR_GEN_01_record_infos_have_vehicles_years_components_and_date(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    rid = corpus.add_record(
+        f"INFO-{sfx}",
+        f"INFOMAKE{sfx}",
+        "ALPHA",
+        2021,
+        components=("Brakes", "Steering"),
+        extra_vehicles=[(f"INFOMAKE{sfx}", "BETA", 2022)],
+    )
+    complaint = corpus.add_record(f"CMP-{sfx}", f"INFOMAKE{sfx}", "ALPHA", 2020, kind="complaint")
+
+    infos = RecordRepository(locked(corpus.conn)).get_infos([rid, complaint, f"recall:MISSING-{sfx}", rid])
+
+    assert set(infos) == {rid, complaint}  # unknown IDs are absent, duplicates are fine
+    info = infos[rid]
+    assert (info.type, info.source_id) == ("recall", f"INFO-{sfx}")
+    assert info.makes == [f"INFOMAKE{sfx}".title()]
+    assert info.models == ["Alpha", "Beta"]
+    assert info.years == [2021, 2022]
+    assert info.components == ["Brakes", "Steering"]
+    assert info.date is not None
+    assert infos[complaint].type == "complaint"
+
+
+def test_FR_GEN_01_record_infos_for_no_ids_do_not_query(corpus: Corpus) -> None:
+    assert RecordRepository(locked(corpus.conn)).get_infos([]) == {}
