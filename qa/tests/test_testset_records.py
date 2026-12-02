@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from aletheia_qa.evals.testset import load_testset
 
+FULL_LOAD_MIN_RECORDS = 100_000  # the real load has about 188k records; CI holds the small sample
 ROOT = Path(__file__).resolve().parents[2]
 DRAFT = ROOT / "qa" / "testsets" / "testset-1.0.0-draft.jsonl"
 
@@ -37,6 +38,9 @@ def test_FR_EVAL_01_every_expected_record_id_exists_in_the_loaded_data() -> None
         connect_timeout=5,
         options="-c default_transaction_read_only=on",
     ) as connection:
+        total = connection.execute("SELECT count(*) FROM records").fetchone()
+        if total is None or total[0] < FULL_LOAD_MIN_RECORDS:
+            pytest.skip("the database holds only a sample, not the full load")
         rows = connection.execute("SELECT id FROM records WHERE id = ANY(%s)", (wanted,))
         found = {row[0] for row in rows}
     assert sorted(set(wanted) - found) == []
