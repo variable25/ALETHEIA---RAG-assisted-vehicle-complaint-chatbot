@@ -57,3 +57,12 @@ def test_FR_EVAL_01_duplicate_ids_missing_records_and_missing_markers_are_reject
     )
     with pytest.raises(TestSetError, match="injected_marker"):
         load_testset(_write(tmp_path, "testset-1.0.2.jsonl", injection))
+
+
+def test_FR_EVAL_01_optional_reference_answer_and_tags_are_accepted(tmp_path: Path) -> None:
+    line = (
+        '{"id":"A1","question":"q","language":"en","expected_behavior":"refuse",'
+        '"reference_answer":"none","tags":["exact-id","paraphrase"]}'
+    )
+    case = load_testset(_write(tmp_path, "testset-1.0.0.jsonl", line)).cases[0]
+    assert case.tags == ["exact-id", "paraphrase"] and case.reference_answer == "none"

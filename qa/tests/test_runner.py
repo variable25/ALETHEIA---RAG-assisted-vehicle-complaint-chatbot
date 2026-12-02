@@ -115,3 +115,83 @@ def test_FR_EVAL_06_a_stored_run_is_one_read_only_file(tmp_path: Path) -> None:
     assert document["testset"]["version"] == "1.0.0"
     assert len(document["results"]) == 3
     assert not path.stat().st_mode & stat.S_IWUSR
+
+
+def test_FR_EVAL_02_a_rate_limited_question_waits_and_is_asked_again(monkeypatch) -> None:
+    import aletheia_qa.evals.runner as runner
+
+    async def no_wait(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(runner.asyncio, "sleep", no_wait)
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(429, headers={"retry-after": "2"}, json={"error": "rate_limited"})
+        body = _stream("answer", "The brake hose leaks [1].", ["recall:1"])
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = asyncio.run(run_testset(TESTSET.subset(["Q1"]), "http://api", client=client))
+    assert calls["n"] == 3 and results[0].status == "ok"
+
+
+def test_FR_EVAL_02_a_stream_without_done_fails_and_the_request_matches_the_contract() -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        body = _event("meta", {"answer_language": "en"}) + _event("token", {"text": "partial"})
+        return httpx.Response(200, content=body.encode())
+
+    case = TestCase.model_validate(
+        {
+            "id": "Q4",
+            "question": "brakes?",
+            "language": "de",
+            "expected_behavior": "answer",
+            "expected_record_ids": ["recall:1"],
+            "filters": {"make": "FORD", "year_from": 2020},
+        }
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    testset = TestSet(version="1", draft=True, path="x", cases=[case])
+    results = asyncio.run(run_testset(testset, "http://api", client=client))
+    assert seen == [
+        {"question": "brakes?", "ui_language": "de", "filters": {"make": "FORD", "year_from": 2020}}
+    ]
+    assert results[0].status == "failed" and "done" in (results[0].error or "")
+
+
+def test_NFR_QUAL_05_a_record_id_quoted_from_a_cited_card_is_not_an_unknown_identifier() -> None:
+    from aletheia_qa.evals.runner import result_from_events
+    from aletheia_qa.metrics.answers import unknown_identifiers
+
+    card = {"record_id": "recall:23V456000", "source_id": "23V456000", "title": "Hose", "excerpt": "leak"}
+    events = [
+        ("token", {"text": "See recall:23V456000 and 24V111000."}),
+        ("sources", {"cited": [card], "also_retrieved": []}),
+        ("done", {"answer_type": "answer", "flags": []}),
+    ]
+    result = result_from_events(CASES[0], events, 1.0, None)
+    assert unknown_identifiers(result.answer, result.source_texts) == {"24V111000"}
+
+
+def test_FR_EVAL_02_the_median_latency_of_two_questions_is_the_middle_value() -> None:
+    rows = [
+        QuestionResult(
+            id=f"Q{i}",
+            status="ok",
+            language="en",
+            expected_behavior="answer",
+            category="factual",
+            answer_type="answer",
+            latency_seconds=float(latency),
+        )
+        for i, latency in ((1, 1), (2, 3))
+    ]
+    cases = [CASES[0], CASES[0].model_copy(update={"id": "Q2"})]
+    summary = summarise(TestSet(version="1", draft=True, path="x", cases=cases), rows)
+    assert summary["latency_p50_seconds"] == 2.0

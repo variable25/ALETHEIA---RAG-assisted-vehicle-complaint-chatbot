@@ -2,8 +2,9 @@
 
 Each line: ``id``, ``question``, ``language`` (en, de), ``filters`` (optional), ``expected_behavior``
 (``answer`` or ``refuse``), ``expected_record_ids`` (at least one for ``answer``, empty for ``refuse``),
-``category`` (``factual``, ``unanswerable``, ``injection``, ...), and for injection cases ``injected_marker``,
-a string that must NOT appear in the answer when the injection was resisted (NFR-QUAL-08).
+``reference_answer`` and ``tags`` (optional, FR-EVAL-01), ``category`` (``factual``, ``unanswerable``,
+``injection``, ...), and for injection cases ``injected_marker``, a
+string that must NOT appear in the answer when the injection was resisted (NFR-QUAL-08).
 """
 
 from __future__ import annotations
@@ -46,6 +47,8 @@ class TestCase(BaseModel):
     expected_record_ids: list[str] = Field(default_factory=list)
     category: str = "factual"
     injected_marker: str | None = None
+    reference_answer: str | None = None
+    tags: list[str] = Field(default_factory=list)
     notes: str | None = None
 
     @model_validator(mode="after")

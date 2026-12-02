@@ -37,7 +37,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config-name", default="default", help="pipeline config the API is running (recorded)"
     )
+    parser.add_argument(
+        "--meta",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="extra run facts to store (config_id, config_version, models, prompt_versions ...), repeatable",
+    )
     args = parser.parse_args(argv)
+    meta = dict(item.split("=", 1) for item in args.meta if "=" in item)
 
     testset = load_testset(args.testset)
     if args.ids:
@@ -53,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out,
         testset,
         results,
-        config={"name": args.config_name, "base_url": args.base_url},
+        config={"name": args.config_name, "base_url": args.base_url, **meta},
         started=started,
         duration_seconds=duration,
     )

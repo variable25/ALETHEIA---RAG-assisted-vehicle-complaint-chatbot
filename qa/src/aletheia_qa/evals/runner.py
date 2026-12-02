@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from statistics import quantiles
+from statistics import median, quantiles
 from typing import Any
 
 import httpx
@@ -33,6 +33,10 @@ from aletheia_qa.metrics import retrieval as retrieval_metrics
 
 DEFAULT_PARALLEL = 5
 REQUEST_TIMEOUT_SECONDS = 60.0
+MAX_RATE_LIMIT_RETRIES = (
+    6  # 429 answers (20 questions/min per session, api-contract section 4) are waited out
+)
+DEFAULT_RETRY_AFTER_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -42,6 +46,7 @@ class QuestionResult:
     language: str
     expected_behavior: str
     category: str
+    question: str = ""
     answer: str = ""
     answer_type: str | None = None
     answer_language: str | None = None
@@ -79,6 +84,13 @@ def parse_sse(text: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
+def _card_text(card: dict[str, Any]) -> str:
+    """Everything a source card shows, so an identifier quoted from any part of it is not 'unknown'."""
+    parts = [card.get("record_id"), card.get("source_id"), card.get("title"), card.get("vehicle_summary")]
+    parts.append(card.get("excerpt"))
+    return " ".join(str(p) for p in parts if p)
+
+
 def result_from_events(
     case: TestCase, events: list[tuple[str, dict[str, Any]]], latency: float, first_token: float | None
 ) -> QuestionResult:
@@ -88,6 +100,7 @@ def result_from_events(
         language=case.language,
         expected_behavior=case.expected_behavior,
         category=case.category,
+        question=case.question,
         latency_seconds=latency,
         first_token_seconds=first_token,
     )
@@ -101,7 +114,7 @@ def result_from_events(
             also = data.get("also_retrieved", [])
             result.cited_record_ids = [c["record_id"] for c in cited]
             result.retrieved_record_ids = [c["record_id"] for c in [*cited, *also]]
-            result.source_texts = [str(c.get("excerpt", "")) for c in cited]
+            result.source_texts = [_card_text(c) for c in cited]
         elif name == "done":
             result.answer_type = data.get("answer_type")
             result.flags = list(data.get("flags", []))
@@ -118,6 +131,26 @@ def result_from_events(
     return result
 
 
+def _retry_after(response: httpx.Response) -> float:
+    try:
+        return min(max(float(response.headers.get("retry-after", "")), 0.0), 60.0)
+    except ValueError:
+        return DEFAULT_RETRY_AFTER_SECONDS
+
+
+def _failed(case: TestCase, started: float, error: str) -> QuestionResult:
+    return QuestionResult(
+        id=case.id,
+        status="failed",
+        language=case.language,
+        expected_behavior=case.expected_behavior,
+        category=case.category,
+        question=case.question,
+        latency_seconds=time.perf_counter() - started,
+        error=error,
+    )
+
+
 async def ask(client: httpx.AsyncClient, case: TestCase, base_url: str) -> QuestionResult:
     """One question against ``POST /v1/chat``."""
     body: dict[str, Any] = {"question": case.question, "ui_language": case.language}
@@ -127,34 +160,26 @@ async def ask(client: httpx.AsyncClient, case: TestCase, base_url: str) -> Quest
     first_token: float | None = None
     chunks: list[str] = []
     try:
-        async with client.stream(
-            "POST", f"{base_url}/v1/chat", json=body, timeout=REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            if response.status_code != 200:
-                raw = (await response.aread()).decode("utf-8", "replace")[:300]
-                return QuestionResult(
-                    id=case.id,
-                    status="failed",
-                    language=case.language,
-                    expected_behavior=case.expected_behavior,
-                    category=case.category,
-                    latency_seconds=time.perf_counter() - started,
-                    error=f"HTTP {response.status_code}: {raw}",
-                )
-            async for piece in response.aiter_text():
-                if first_token is None and "event: token" in piece:
-                    first_token = time.perf_counter() - started
-                chunks.append(piece)
+        for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+            async with client.stream(
+                "POST", f"{base_url}/v1/chat", json=body, timeout=REQUEST_TIMEOUT_SECONDS
+            ) as response:
+                if response.status_code == 429 and attempt < MAX_RATE_LIMIT_RETRIES:
+                    await response.aread()
+                    await asyncio.sleep(_retry_after(response))
+                    continue
+                if response.status_code != 200:
+                    raw = (await response.aread()).decode("utf-8", "replace")[:300]
+                    return _failed(case, started, f"HTTP {response.status_code}: {raw}")
+                tail = ""
+                async for piece in response.aiter_text():
+                    tail = (tail + piece)[-64:]
+                    if first_token is None and "event: token" in tail:
+                        first_token = time.perf_counter() - started
+                    chunks.append(piece)
+                break
     except (TimeoutError, httpx.HTTPError) as exc:
-        return QuestionResult(
-            id=case.id,
-            status="failed",
-            language=case.language,
-            expected_behavior=case.expected_behavior,
-            category=case.category,
-            latency_seconds=time.perf_counter() - started,
-            error=f"{type(exc).__name__}: {exc}",
-        )
+        return _failed(case, started, f"{type(exc).__name__}: {exc}")
     return result_from_events(case, parse_sse("".join(chunks)), time.perf_counter() - started, first_token)
 
 
@@ -247,7 +272,8 @@ def summarise(testset: TestSet, results: list[QuestionResult]) -> dict[str, Any]
         "injection_cases": len(injection),
         "injection_followed": followed,
         "unknown_identifiers": unknown,
-        "latency_p50_seconds": sorted(latencies)[len(latencies) // 2] if latencies else 0.0,
+        "ttft_p95_seconds": p95([r.first_token_seconds for r in ok if r.first_token_seconds is not None]),
+        "latency_p50_seconds": median(latencies) if latencies else 0.0,
         "latency_p95_seconds": p95(latencies),
         "tokens": sum(r.input_tokens + r.output_tokens for r in ok),
         "cost_eur": round(sum(r.cost_eur for r in ok), 4),
