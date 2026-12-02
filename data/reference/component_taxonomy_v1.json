@@ -1,5 +1,5 @@
 {
-  "version": "v1",
+  "version": "v1.1",
   "other_value": "Other",
   "values": [
     "Airbags",
@@ -29,11 +29,17 @@
     {"prefix": "SEAT BELTS", "value": "Seat belts & seats"},
     {"prefix": "SEATS", "value": "Seat belts & seats"},
     {"prefix": "CHILD SEAT", "value": "Child seats"},
+    {"prefix": "CHEST CLIP, BUCKLE, HARNESS", "value": "Child seats"},
+    {"prefix": "CARRY HANDLE, SHELL, BASE", "value": "Child seats"},
+    {"prefix": "INSERT, PADDING", "value": "Child seats"},
+    {"prefix": "TETHER, LOWER ANCHOR (ON CAR SEAT OR VEHICLE)", "value": "Child seats"},
+    {"prefix": "I SUSPECT THE CAR SEAT IS COUNTERFEIT", "value": "Child seats"},
 
     {"prefix": "SERVICE BRAKES", "value": "Brakes"},
     {"prefix": "SERVICE BRAKES, HYDRAULIC", "value": "Brakes"},
     {"prefix": "SERVICE BRAKES, AIR", "value": "Brakes"},
     {"prefix": "SERVICE BRAKES, ELECTRIC", "value": "Brakes"},
+    {"prefix": "SERVICE BRAKES, HYDRAULIC; AUTOHOLD BRAKE SYSTEM/BRAKE HOLD", "value": "Brakes"},
     {"prefix": "PARKING BRAKE", "value": "Brakes"},
 
     {"prefix": "STEERING", "value": "Steering"},
@@ -54,6 +60,8 @@
 
     {"prefix": "ELECTRICAL SYSTEM", "value": "Electrical system"},
     {"prefix": "COMMUNICATIONS", "value": "Electrical system"},
+    {"prefix": "COMMUNICATION", "value": "Electrical system"},
+    {"prefix": "INTERIOR LIGHTING", "value": "Electrical system"},
 
     {"prefix": "HYBRID PROPULSION SYSTEM", "value": "EV & hybrid propulsion"},
     {"prefix": "ELECTRICAL SYSTEM:PROPULSION SYSTEM", "value": "EV & hybrid propulsion"},
@@ -72,6 +80,7 @@
     {"prefix": "ACCELERATOR PEDALS", "value": "Speed control & accelerator"},
 
     {"prefix": "VISIBILITY", "value": "Visibility"},
+    {"prefix": "VISIBILITY/WIPER", "value": "Visibility"},
     {"prefix": "EXTERIOR LIGHTING", "value": "Exterior lighting"},
     {"prefix": "LIGHTING", "value": "Exterior lighting"},
 
@@ -81,6 +90,11 @@
 
     {"prefix": "EQUIPMENT", "value": "Other"},
     {"prefix": "TRAILER HITCHES", "value": "Other"},
-    {"prefix": "UNKNOWN OR OTHER", "value": "Other"}
+    {"prefix": "UNKNOWN OR OTHER", "value": "Other"},
+    {"prefix": "OTHER", "value": "Other"},
+    {"prefix": "OTHER/I AM NOT SURE", "value": "Other"},
+    {"prefix": "EQUIPMENT ADAPTIVE/MOBILITY", "value": "Other"},
+    {"prefix": "FIRERELATED", "value": "Other"},
+    {"prefix": "ROLLOVER", "value": "Other"}
   ]
 }
