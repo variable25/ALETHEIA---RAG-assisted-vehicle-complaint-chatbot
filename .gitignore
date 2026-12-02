@@ -29,6 +29,7 @@ test-results/
 data/raw/
 data/cache/
 *.zip
+!data/samples/*.zip
 *.parquet
 models/
 *.safetensors

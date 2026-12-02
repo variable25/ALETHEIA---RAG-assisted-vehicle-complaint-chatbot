@@ -97,5 +97,8 @@ def default_price_table() -> PriceTable:
             # Mistral Small, EUR per 1k tokens.
             # TODO: verify against Mistral's price list before deploy (BE-03).
             "mistral-small": ModelPrice(input_per_1k=Decimal("0.0001"), output_per_1k=Decimal("0.0003")),
+            "mistral-small-latest": ModelPrice(
+                input_per_1k=Decimal("0.0001"), output_per_1k=Decimal("0.0003")
+            ),
         }
     )

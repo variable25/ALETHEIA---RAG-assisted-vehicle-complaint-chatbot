@@ -26,8 +26,10 @@ from aletheia_model.interfaces import (
     Tracer,
 )
 from aletheia_model.pricing import ModelPrice, PriceTable, default_price_table
+from aletheia_model.providers.mistral import MistralChat
 from aletheia_model.providers.ollama import OllamaChat
 from aletheia_model.reranking.bge_reranker import BgeReranker
+from aletheia_model.tracing.langfuse import LangfuseTracer
 from aletheia_model.types import Chunk, Completion, Message, Role, Scored, Usage
 
 __version__ = "0.1.0"
@@ -45,8 +47,10 @@ __all__ = [
     "LLMInvalidOutputError",
     "LLMTimeoutError",
     "LLMUnavailableError",
+    "LangfuseTracer",
     "LocalModelUnavailableError",
     "Message",
+    "MistralChat",
     "ModelPrice",
     "NoopSpan",
     "NoopTracer",

@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html,
+body {
+  background: #f6f3ef;
+  color: #2b1f1c;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Visible focus on every interactive element (NFR-USE-02): 2px terracotta ring, 2px offset. */
+:focus-visible {
+  outline: 2px solid #8d5b4c;
+  outline-offset: 2px;
+}
+
+@layer components {
+  .orb {
+    border-radius: 9999px;
+    background: radial-gradient(circle at 38% 32%, #fff7f0 0%, #d9b8a6 35%, #8d5b4c 70%, #5a2a27 100%);
+  }
+  .overline {
+    @apply text-[11px] font-semibold uppercase leading-[14px] tracking-wide text-muted;
+  }
+  .btn-ink {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-surface hover:opacity-90 disabled:opacity-40;
+  }
+  .btn-oxblood {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-oxblood px-4 py-2 text-sm font-semibold text-surface hover:opacity-90 disabled:opacity-40;
+  }
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-[13px] font-medium text-cocoa hover:bg-sand disabled:opacity-40;
+  }
+  .tile {
+    @apply rounded-tile border border-line bg-surface p-[18px];
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .orb-pulse {
+    animation: orb-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes orb-pulse {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.08);
+    }
+  }
+}
+
+/* Answer Markdown: rendered progressively, without layout jumps. */
+.answer p {
+  margin: 0 0 8px;
+}
+.answer ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  list-style: disc;
+}
+.answer ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  list-style: decimal;
+}

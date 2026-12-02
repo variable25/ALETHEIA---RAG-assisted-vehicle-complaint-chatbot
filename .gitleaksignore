@@ -1,0 +1,2 @@
+# Known false positive: fake Mistral key used only in a unit test
+17b9091cf8669942d44d7e12747438f5e9defbed:model/tests/test_mistral_langfuse.py:generic-api-key:27

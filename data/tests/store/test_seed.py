@@ -59,8 +59,6 @@ def test_NFR_MAIN_04_missing_sample_file_is_reported_clearly(conn: Connection, t
 def test_NFR_MAIN_04_seed_loads_records_chunks_and_vectors_and_is_idempotent(conn: Connection) -> None:
     if conn.execute(text("SELECT count(*) FROM ingestion_runs WHERE status = 'running'")).scalar_one():
         pytest.skip("a real ingestion run is active")
-    if conn.execute(text("SELECT count(*) FROM records")).scalar_one():
-        pytest.skip("the database already holds records; this test counts exactly")
 
     first = seed(conn, embedder=FakeEmbedder())
     assert first.upsert.inserted == 2500
