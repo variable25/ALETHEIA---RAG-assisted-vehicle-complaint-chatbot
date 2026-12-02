@@ -195,3 +195,13 @@ def test_FR_EVAL_02_the_median_latency_of_two_questions_is_the_middle_value() ->
     cases = [CASES[0], CASES[0].model_copy(update={"id": "Q2"})]
     summary = summarise(TestSet(version="1", draft=True, path="x", cases=cases), rows)
     assert summary["latency_p50_seconds"] == 2.0
+
+
+def test_FR_EVAL_02_a_run_where_every_question_failed_meets_no_target() -> None:
+    failed = [
+        QuestionResult(
+            id="Q1", status="failed", language="en", expected_behavior="answer", category="factual"
+        )
+    ]
+    summary = summarise(TESTSET.subset(["Q1"]), failed)
+    assert not any(check_targets(summary).values())
