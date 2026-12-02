@@ -1093,3 +1093,41 @@ def test_NFR_SEC_03_api_role_can_activate_configs_but_nothing_else_on_them(corpu
     assert [r.key for r in repo.rows() if r.is_active] == [target.key]
     with pytest.raises(psycopg.errors.InsufficientPrivilege), corpus.conn.transaction():
         corpus.conn.execute("UPDATE pipeline_configs SET settings = '{}'::jsonb WHERE id = %s", (target.id,))
+
+
+# --- FR-ADM-02: ingestion runs (BE-17) ---------------------------------------------------------
+
+
+def test_FR_ADM_02_ingestion_repository_lists_reads_and_cancels_a_run(corpus: Corpus) -> None:
+    from aletheia_api.repositories.ingestion_repo import IngestionRepository
+
+    repo = IngestionRepository(locked(corpus.conn))
+    if repo.running_id() is not None:
+        pytest.skip("a real ingestion run is active in this database")
+    old = corpus.conn.execute(
+        """INSERT INTO ingestion_runs (scope, status, started_at, finished_at, counts)
+           VALUES ('{"makes": "all_light", "year_from": 2019, "year_to": 2025}', 'success',
+                   now() - interval '2 days', now() - interval '1 day',
+                   '{"records_inserted": 3, "records_rejected": 1}') RETURNING id"""
+    ).fetchone()
+    live = corpus.conn.execute(
+        """INSERT INTO ingestion_runs (scope, status, stage_timings)
+           VALUES ('{"makes": ["FORD"], "year_from": 2020, "year_to": 2021}', 'running',
+                   '{"download": {"state": "running", "progress": 0.5}}') RETURNING id"""
+    ).fetchone()
+    assert old is not None and live is not None
+
+    assert repo.running_id() == live[0]
+    mine = next(r for r in repo.list(500) if r.id == live[0])
+    assert mine.status == "running"
+    assert mine.current_stage == "download" and mine.scope["makes"] == ["FORD"]
+    finished = repo.get(old[0])
+    assert finished is not None and finished.counts.read == 4 and finished.counts.rejected == 1
+    assert repo.get(uuid.uuid4()) is None
+
+    assert repo.request_cancel(uuid.uuid4()) == "missing"
+    assert repo.request_cancel(old[0]) == "not_running"
+    assert repo.request_cancel(live[0]) == "requested"
+    assert repo.request_cancel(live[0]) == "not_running"  # already asked
+    cancelled = repo.get(live[0])
+    assert cancelled is not None and cancelled.cancel_requested and cancelled.status == "running"

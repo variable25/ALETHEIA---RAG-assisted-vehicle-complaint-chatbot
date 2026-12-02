@@ -37,6 +37,7 @@ from aletheia_api.repositories.config_repo import ConfigRepository
 from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
 from aletheia_api.repositories.feedback_repo import FeedbackRepository
+from aletheia_api.repositories.ingestion_repo import IngestionRepository
 from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.repositories.retention_repo import RetentionRepository
@@ -46,6 +47,7 @@ from aletheia_api.services.chat import ChatService
 from aletheia_api.services.configs import ConfigRegistry
 from aletheia_api.services.conversations import ConversationsService
 from aletheia_api.services.feedback import FeedbackService
+from aletheia_api.services.ingestion import IngestionService
 from aletheia_api.services.records import RecordsService
 
 
@@ -121,6 +123,7 @@ def build_resources(settings: Settings) -> Resources:
         "conversations": ConversationsService(conversations, records, chunks),
         "configs": registry,
         "records": RecordsService(records, coverage.get),
+        "ingestion": IngestionService(IngestionRepository(pool.connection)),
         "retention": RetentionRepository(pool.connection),
         "feedback": FeedbackService(
             FeedbackRepository(pool.connection),
@@ -151,6 +154,10 @@ def get_chat_service(app: FastAPI) -> ChatService:
 
 def get_config_registry(app: FastAPI) -> ConfigRegistry:
     return cast(ConfigRegistry, get_service(app, "configs"))
+
+
+def get_ingestion_service(app: FastAPI) -> IngestionService:
+    return cast(IngestionService, get_service(app, "ingestion"))
 
 
 def get_feedback_service(app: FastAPI) -> FeedbackService:
