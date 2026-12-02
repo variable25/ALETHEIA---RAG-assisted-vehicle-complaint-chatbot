@@ -69,7 +69,7 @@ _VECTOR = sql.SQL(
   FROM embeddings e JOIN chunks ch ON ch.id = e.chunk_id
   WHERE e.embedding_model = %(model_id)s AND ch.chunking_strategy = %(strategy)s
     {in_allowed}
-  ORDER BY e.vector <=> %(qvec)s::halfvec(1024)
+  ORDER BY {order_by}
   LIMIT %(k)s
 )
 SELECT id, record_id, 1 - distance AS score, text, start_offset, end_offset
@@ -93,6 +93,12 @@ WHERE ch.tsv @@ q.query AND ch.chunking_strategy = %(strategy)s
 ORDER BY score DESC, ch.id
 LIMIT %(k)s"""
 )
+
+# HNSW is approximate: on a small or oddly shaped graph it can miss rows that pass the filter and
+# return fewer than k, even with iterative scans. The exact variant orders by an expression the index
+# cannot serve (``+ 0``), so the planner scans only the allowed chunks and sorts them: always complete.
+_ORDER_INDEXED = sql.SQL("e.vector <=> %(qvec)s::halfvec(1024)")
+_ORDER_EXACT = sql.SQL("(e.vector <=> %(qvec)s::halfvec(1024)) + 0")
 
 _BY_SOURCE_ID = sql.SQL(
     """{with_allowed}
@@ -187,17 +193,26 @@ class ChunkRepository:
             "k": k,
         }
         if filters.is_empty:
-            query = _VECTOR.format(allowed_cte=_NO_SQL, in_allowed=_NO_SQL)
+            allowed_cte, in_allowed = _NO_SQL, _NO_SQL
         else:
-            query = _VECTOR.format(
-                allowed_cte=sql.Composed([_ALLOWED_DEF, sql.SQL(",")]), in_allowed=_IN_ALLOWED
-            )
+            allowed_cte, in_allowed = sql.Composed([_ALLOWED_DEF, sql.SQL(",")]), _IN_ALLOWED
             params.update(_filter_params(filters))
+        indexed = _VECTOR.format(allowed_cte=allowed_cte, in_allowed=in_allowed, order_by=_ORDER_INDEXED)
+        exact = _VECTOR.format(allowed_cte=allowed_cte, in_allowed=in_allowed, order_by=_ORDER_EXACT)
         # set_config(..., true) is SET LOCAL as a function, so the values can be bound parameters.
         settings = {"ef_search": str(int(ef_search)), "max_scan_tuples": str(int(max_scan_tuples))}
         with translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
             conn.execute(_SET_HNSW, settings)
-            rows = conn.execute(query, params).fetchall()
+            rows = conn.execute(indexed, params).fetchall()
+            if len(rows) < k:
+                # Fewer than k may simply be all there is (a narrow filter); the exact scan is cheap
+                # then, and it settles whether the index missed something.
+                exact_rows = conn.execute(exact, params).fetchall()
+                if len(exact_rows) > len(rows):
+                    logger.warning(
+                        "hnsw_missed_rows", extra={"index_rows": len(rows), "exact_rows": len(exact_rows)}
+                    )
+                    rows = exact_rows
         return [
             ScoredChunk(
                 chunk_id=row[0],
