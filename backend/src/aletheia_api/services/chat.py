@@ -48,6 +48,8 @@ from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.router import classify
+from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.validation import SentenceSplitter, check_sentence
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.repositories.record_repo import RecordInfo
@@ -189,7 +191,10 @@ class ChatService:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
         cfg = self._config()  # fixed at the start: a later activation does not change a running answer
         filters = request.filters or Filters()
-        language: Language = request.ui_language or "en"
+        # FR-GEN-09: small talk is decided first, with no retrieval, no LLM call and no trace spans.
+        # The reply language is the one the words show; otherwise the UI language (BE-06 detects it properly).
+        route = classify(request.question)
+        language: Language = (route.language if route.category else None) or request.ui_language or "en"
         yield SseEvent(
             "meta",
             MetaEvent(
@@ -200,6 +205,12 @@ class ChatService:
                 filters=request.filters,
             ),
         )
+        if route.category is not None:
+            logger.info("chat_small_talk", extra={"trace_id": trace_id, "category": route.category})
+            yield SseEvent("token", TokenEvent(text=small_talk_reply(route.category, language)))
+            yield SseEvent("sources", SourcesEvent())
+            yield SseEvent("done", DoneEvent(answer_type="small_talk"))
+            return
         try:
             async with aclosing(self._answer(request.question, filters, language, cfg)) as events:
                 async for event in events:

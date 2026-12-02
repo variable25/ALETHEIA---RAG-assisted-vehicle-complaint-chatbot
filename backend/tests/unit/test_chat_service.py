@@ -18,6 +18,7 @@ from aletheia_api.app import create_app
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.context import PromptSource
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.record_repo import RecordInfo
@@ -603,3 +604,49 @@ async def test_FR_GEN_03_a_correct_answer_passes_through_unchanged_in_sentences(
     tokens = [e.data.text for e in events if e.event == "token"]  # type: ignore[attr-defined]
     assert tokens == ["Brakes may fail [2]. ", "See the recall [1]."]  # sentence by sentence
     assert data(events, "done")["flags"] == []
+
+
+# --- FR-GEN-09: small talk through the service --------------------------------------------------
+
+
+async def test_FR_GEN_09_small_talk_uses_no_retrieval_no_reranker_no_llm_and_no_citations() -> None:
+    rig = Rig()
+    events = await rig.run(question="Hi, my name is Lena")
+
+    assert names(events) == ["meta", "token", "sources", "done"]
+    assert rig.retriever.calls == []
+    assert rig.ranker.calls == 0
+    assert rig.generator.calls == []
+    done = data(events, "done")
+    assert done["answer_type"] == "small_talk"
+    assert done["citations"] == []
+    assert done["usage"] is None
+    sources = data(events, "sources")
+    assert sources["cited"] == [] and sources["also_retrieved"] == [] and sources["no_sources"] is None
+
+
+async def test_FR_GEN_09_small_talk_reply_is_the_template_in_the_message_language() -> None:
+    events = await Rig().run(question="Hallo, was kannst du?", ui_language="en")
+    assert data(events, "meta")["answer_language"] == "de"  # the words win over the UI language
+    token = next(e for e in events if e.event == "token")
+    assert token.data.text == small_talk_reply("help", "de")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_09_ambiguous_small_talk_follows_the_ui_language() -> None:
+    events = await Rig().run(question="Hi", ui_language="de")
+    assert data(events, "meta")["answer_language"] == "de"
+    token = next(e for e in events if e.event == "token")
+    assert token.data.text == small_talk_reply("greeting", "de")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_09_greeting_plus_question_goes_through_retrieval() -> None:
+    rig = Rig()
+    events = await rig.run(question="Hi, any brake recalls for the 2021 F-150?")
+    assert len(rig.retriever.calls) == 1
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_GEN_09_small_talk_ignores_filters_and_never_errors_on_them() -> None:
+    rig = Rig(retrieved=NoMatchingRecordsError("none"))
+    events = await rig.run(question="Thanks!", filters={"make": "NOPE"})
+    assert names(events) == ["meta", "token", "sources", "done"]
