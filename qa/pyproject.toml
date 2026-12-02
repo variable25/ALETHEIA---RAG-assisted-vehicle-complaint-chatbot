@@ -14,6 +14,10 @@ dependencies = [
 [project.optional-dependencies]
 judge = ["ragas>=0.2"]
 
+[project.scripts]
+aletheia-eval = "aletheia_qa.evals.cli:main"
+aletheia-trace = "aletheia_qa.traceability:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
