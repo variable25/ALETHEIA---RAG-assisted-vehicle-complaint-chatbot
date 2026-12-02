@@ -46,7 +46,8 @@ The text holds the vehicle names and raw component strings (so full-text and vec
 and so the text; that is a real text change.
 
 **Content hash** (FR-ING-05 groundwork) is ``make_content_hash(body_text, *key_fields)``. The key fields are
-every stored value that is not already in the text and does not depend on the taxonomy: a format tag, the
+every stored value that is not already in the text and does not depend on the taxonomy: a format tag (layout
+version plus display-rules version, e.g. ``recall-v1.d1``, so a display change is a visible re-embed), the
 source ID, ISO dates, crash, fire, injuries, deaths, manufacturer, units affected, and the sorted canonical
 vehicle keys and raw component strings. The hash therefore changes whenever the stored record would
 change, which is what "unchanged" means for the report; it does not depend on display values or on the
@@ -70,7 +71,7 @@ from aletheia_data.domain.ids import complaint_id, make_content_hash, recall_id
 from aletheia_data.domain.records import Complaint, Recall
 from aletheia_data.domain.vehicles import Vehicle, compute_vehicle_summary
 
-from .normalise import Normaliser, display_component_text, iso_date
+from .normalise import DISPLAY_RULES_VERSION, Normaliser, display_component_text, iso_date
 from .parse_common import ParsedVehicle, RejectedRow
 from .parse_complaints import ParsedComplaint
 from .parse_recalls import ParsedRecall
@@ -83,8 +84,10 @@ NARRATIVE_LABEL: Final = "Narrative: "
 """Label that starts the complaint narrative inside ``body_text`` (the chunker can split after it)."""
 
 _ELLIPSIS: Final = chr(0x2026)
-_RECALL_HASH_TAG: Final = "recall-v1"
-_COMPLAINT_HASH_TAG: Final = "complaint-v1"
+_RECALL_HASH_TAG: Final = f"recall-v1.{DISPLAY_RULES_VERSION}"
+_COMPLAINT_HASH_TAG: Final = f"complaint-v1.{DISPLAY_RULES_VERSION}"
+"""Hash tags: record layout version, then the display-rules version (``normalise.DISPLAY_RULES_VERSION``).
+A change to either re-hashes every record, so it is a deliberate, visible re-embed."""
 
 
 @dataclass(frozen=True, slots=True)

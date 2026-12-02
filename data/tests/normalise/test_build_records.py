@@ -11,13 +11,14 @@ from uuid import UUID
 
 import pytest
 from aletheia_data.domain import Complaint, Recall, make_content_hash, parse_record
+from aletheia_data.ingestion import build_records
 from aletheia_data.ingestion.build_records import (
     TITLE_MAX_LENGTH,
     Provenance,
     RecordBuilder,
     reported_line,
 )
-from aletheia_data.ingestion.normalise import Normaliser
+from aletheia_data.ingestion.normalise import DISPLAY_RULES_VERSION, Normaliser
 from aletheia_data.ingestion.parse_common import ParsedVehicle
 from aletheia_data.ingestion.parse_complaints import ParsedComplaint, parse_complaints
 from aletheia_data.ingestion.parse_recalls import ParsedRecall, parse_recalls
@@ -382,7 +383,7 @@ def test_FR_ING_05_content_hash_is_sha256_hex_and_matches_the_domain_helper(
     assert len(complaint.content_hash) == 64
     expected = make_content_hash(
         complaint.body_text,
-        "complaint-v1",
+        f"complaint-v1.{DISPLAY_RULES_VERSION}",
         "11000001",
         "2021-04-05",
         "2021-03-15",
@@ -394,6 +395,14 @@ def test_FR_ING_05_content_hash_is_sha256_hex_and_matches_the_domain_helper(
         "ENGINE",
     )
     assert complaint.content_hash == expected
+
+
+def test_FR_ING_05_display_rules_version_is_part_of_the_hash_tag() -> None:
+    """A display-rule change must be a visible re-embed. The tags are pinned here, so editing the display
+    rules (and bumping ``DISPLAY_RULES_VERSION``) means changing this test on purpose."""
+    assert DISPLAY_RULES_VERSION == "d1"
+    assert build_records._RECALL_HASH_TAG == "recall-v1.d1"
+    assert build_records._COMPLAINT_HASH_TAG == "complaint-v1.d1"
 
 
 def test_FR_ING_05_same_input_gives_same_records_and_hashes(

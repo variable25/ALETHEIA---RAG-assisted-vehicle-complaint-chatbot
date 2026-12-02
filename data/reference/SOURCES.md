@@ -150,12 +150,33 @@ so they may bring makes the list has not seen.
   borderline commercial vehicles, and D-08 favours keeping them; revisit if they add noise.
 - `BYD`: denied (buses and heavy electric trucks in the US; no BYD cars are sold there).
 - `POLARIS`: denied. Its on-road product, the Slingshot, is a three-wheel motorcycle by law.
+- Small electric-vehicle and conversion makers that are **denied** because their products are commercial
+  vans or trucks, three-wheelers or off-road conversions. These are the closest calls; remove one from
+  `make_deny_list.txt` (and bump the list version) if it should be in scope:
+  - `BRIGHTDROP`: GM's electric delivery vans (`EV600`, `ZEVO 400` / `ZEVO 600`, class 2b-3).
+  - `LIGHTNING EMOTORS`: electric conversions of commercial chassis (`FE4`, class 4 shuttle buses).
+  - `ROUSH CLEANTECH`: propane conversions of Ford `E-350` / `E-450` cutaway vans.
+  - `BOLLINGER MOTORS`: the only 2019-2025 record is the `B4`, a class 4 work truck.
+  - `ELECTRAMECCANICA`: the `SOLO` is a single-seat three-wheeler.
+  - `AEV`: ambulance builder (`TRAUMAHAWK`, Freightliner M2 and Type 1 F-Series ambulances).
 
-### Known limitation
+### Known limitations
 A make deny-list cannot split a maker that sells both cars and motorcycles or powersports under
 the same make name. Notably `HONDA` (ATVs and motorcycles) and `BMW` (motorcycles) stay in scope,
-so a few motorcycle records can remain. Listing the kept makes in the ingestion report (see above)
-keeps this visible; a model-level exclusion is a possible follow-up if the volume turns out to matter.
+so a few motorcycle records can remain.
+
+**Known leak: medium-duty trucks under car makes.** The same applies to makes that also build
+medium-duty trucks. These stay in scope because their make is a car make: Ford `F-650` / `F-750`,
+Chevrolet `Low Cab Forward` (3500 to 6500), and Ram `4500` / `5500` chassis cabs. They are a small
+share of the records, but they are not light trucks. A model-level exclusion would remove them; it is
+not implemented.
+
+**Caveat on the evidence:** the make comparison above covers only the 2025-2026 complaint file and the
+recall file (see "Where the strings come from"). The 2015-2019 and 2020-2024 complaint files were not
+part of it, so they may hold makes and models the list has not seen.
+
+Listing the kept makes in the ingestion report (see above) keeps all of this visible; a model-level
+exclusion is a possible follow-up if the volume turns out to matter.
 
 ## Make aliases and display spellings
 
@@ -167,6 +188,20 @@ keeps this visible; a model-level exclusion is a possible follow-up if the volum
   spelling or abbreviation variants that did not occur in the files compared; every entry has a
   `basis` text that says which kind it is. Only the make column is folded, never the model.
 - `display`: makes whose display spelling plain title case gets wrong (`BMW`, `GMC`, `RAM`, `MINI`,
-  `MG`, `BYD`, `KTM`, `AM General`, `McLaren`, `VinFast`, `DeLorean`). A display value must be the
+  `MG`, `AM General`, `McLaren`, `VinFast`, `DeLorean`). `BYD` and `KTM` are not listed: both makes are
+  on the deny-list, so a display override would never be used. A display value must be the
   canonical make in another letter case; the loader checks this.
 - Rules: aliases are canonical upper case, unique, never equal to their target and never chained.
+
+## Display rules (models and makes)
+
+Display values are for people and feed `body_text`; filters and the content hash use the canonical
+values. The rules live in `normalise.py` and are versioned by `DISPLAY_RULES_VERSION` (currently `d1`).
+The version is part of the content-hash tag (`recall-v1.d1`, `complaint-v1.d1`), so changing a display
+rule is a deliberate re-embed: edit the rule, bump the version and update the pinned tag test together.
+
+`d1` was checked against every distinct make and model of model years 2019-2025 in all four NHTSA files
+(both older complaint files included). It fixes `Santa Fe`, `Plug-In Hybrid`, `T-Roc`, `Town Car`,
+`Crown Vic`, `Low Cab Forward`, `e-tron`, `xDrive40i` / `sDrive30i`, `iPerformance` and `eSprinter`, and keeps
+`FCA US LLC` upper case. Model names that contain stray punctuation or garbage in the source (for example
+`GX!`) are shown as NHTSA wrote them.

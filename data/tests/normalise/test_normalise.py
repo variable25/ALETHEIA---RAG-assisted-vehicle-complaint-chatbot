@@ -43,6 +43,17 @@ def test_FR_ING_03_make_display_rules(canonical: str, expected: str) -> None:
     assert display_make(canonical, load_make_aliases()) == expected
 
 
+@pytest.mark.parametrize(
+    ("canonical", "expected"),
+    [
+        ("FCA US LLC", "FCA US LLC"),
+        ("FORD MOTOR COMPANY", "Ford Motor Company"),
+    ],
+)
+def test_FR_ING_03_make_display_keeps_corporate_acronyms(canonical: str, expected: str) -> None:
+    assert display_make(canonical) == expected
+
+
 def test_FR_ING_03_make_display_without_alias_table_is_plain_title_case() -> None:
     assert display_make("FORD") == "Ford"
     assert display_make("BMW") == "Bmw"
@@ -68,7 +79,21 @@ def test_FR_ING_03_make_display_without_alias_table_is_plain_title_case() -> Non
         ("GLE 350", "GLE 350"),
         ("OUTLANDER PHEV", "Outlander PHEV"),
         ("MUSTANG MACH-E", "Mustang Mach-E"),
-        ("E-TRON GT", "E-Tron GT"),
+        ("E-TRON GT", "e-tron GT"),
+        ("Q4 SPORTBACK E-TRON", "Q4 Sportback e-tron"),
+        ("SQ6 E-TRON", "SQ6 e-tron"),
+        ("SANTA FE", "Santa Fe"),
+        ("SANTA FE PLUG-IN HYBRID", "Santa Fe Plug-In Hybrid"),
+        ("NIRO PLUG-IN HYBRID", "Niro Plug-In Hybrid"),
+        ("T-ROC", "T-Roc"),
+        ("TOWN CAR", "Town Car"),
+        ("CROWN VIC", "Crown Vic"),
+        ("LOW CAB FORWARD 4500", "Low Cab Forward 4500"),
+        ("X5 XDRIVE40I", "X5 xDrive40i"),
+        ("330I XDRIVE", "330I xDrive"),
+        ("X3 SDRIVE30I", "X3 sDrive30i"),
+        ("XDRIVE45E IPERFORMANCE", "xDrive45e iPerformance"),
+        ("ESPRINTER", "eSprinter"),
         ("FIT", "Fit"),
         ("AIR", "Air"),
         ("PROMASTER", "ProMaster"),

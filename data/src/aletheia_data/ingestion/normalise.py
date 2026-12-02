@@ -36,12 +36,40 @@ from aletheia_data.reference import (
 
 from .parse_common import ParsedVehicle
 
+DISPLAY_RULES_VERSION: Final = "d1"
+"""Version of the display rules below. It is part of the content-hash tag (``recall-v1.d1``), so any
+change to how names are spelled in ``body_text`` is a deliberate, visible re-embed: bump this value in
+the same commit as the rule change."""
+
 # Splits an upper-case string into runs of word characters (even indices) and delimiters (odd indices).
 _RUNS: Final = re.compile(r"([^\w']+)")
 
 # Three-letter (or shorter) model words that are words, not acronyms: "Fit", "Air", "Rio", not "FIT".
 _WORD_LIKE: Final = frozenset(
-    {"AIR", "CAB", "BUS", "ECO", "EVO", "FIT", "ION", "MAX", "NEW", "ONE", "PRO", "RIO", "SKY", "SUN", "VAN"}
+    {
+        "AIR",
+        "ALL",
+        "CAB",
+        "CAR",
+        "BUS",
+        "ECO",
+        "EVO",
+        "FE",
+        "FIT",
+        "ION",
+        "IN",
+        "LOW",
+        "MAX",
+        "NEW",
+        "ONE",
+        "PRO",
+        "RIO",
+        "ROC",
+        "SKY",
+        "SUN",
+        "VAN",
+        "VIC",
+    }
 )
 # Longer all-letter tokens that are acronyms.
 _LONG_ACRONYMS: Final = frozenset({"PHEV", "MHEV", "HEV", "AWD", "FWD", "RWD", "SUV", "CUV"})
@@ -49,11 +77,19 @@ _LONG_ACRONYMS: Final = frozenset({"PHEV", "MHEV", "HEV", "AWD", "FWD", "RWD", "
 _TOKEN_DISPLAY: Final = {
     "4RUNNER": "4Runner",
     "ECOSPORT": "EcoSport",
+    "ESPRINTER": "eSprinter",
+    "IPERFORMANCE": "iPerformance",
     "PROMASTER": "ProMaster",
     "TRAILBLAZER": "TrailBlazer",
+    "XDRIVE": "xDrive",
 }
-# Make words that are acronyms in any make name ("Icon EV", "Brinkley RV").
-_MAKE_ACRONYMS: Final = frozenset({"EV", "RV", "USA", "UK"})
+# BMW drive-train badges that carry a number: "XDRIVE40I" -> "xDrive40i", "SDRIVE30I" -> "sDrive30i".
+_DRIVE_BADGE: Final = re.compile(r"^([XS])DRIVE(\d+)([A-Z]*)$")
+# Multi-word spellings that the run-by-run rules cannot produce ("E-TRON" -> "e-tron", never "E-Tron").
+_PHRASE_DISPLAY: Final = {"E-TRON": "e-tron", "ETRON": "e-tron"}
+_PHRASES: Final = re.compile(r"(?<![A-Z0-9])(" + "|".join(map(re.escape, _PHRASE_DISPLAY)) + r")(?![A-Z0-9])")
+# Make words that are acronyms in any make name ("Icon EV", "Brinkley RV", "FCA US LLC").
+_MAKE_ACRONYMS: Final = frozenset({"EV", "RV", "USA", "UK", "US", "FCA", "LLC"})
 # Small words kept lower case inside component titles ("Unknown or Other").
 _SMALL_WORDS: Final = frozenset({"AND", "OR", "OF", "ON", "IN", "TO", "FOR", "THE", "A"})
 
@@ -74,6 +110,9 @@ def _title_run(run: str, *, acronyms_short: bool) -> str:
     special = _TOKEN_DISPLAY.get(run)
     if special is not None:
         return special
+    badge = _DRIVE_BADGE.match(run)
+    if badge is not None:
+        return badge[1].lower() + "Drive" + badge[2] + badge[3].lower()
     if not run or run.isdigit() or any(char.isdigit() for char in run):
         return run  # "150", "RAV4", "XC90", "330I", "3500HD", "4MATIC"
     if acronyms_short and (len(run) <= 3 or run in _LONG_ACRONYMS) and run not in _WORD_LIKE:
@@ -81,11 +120,19 @@ def _title_run(run: str, *, acronyms_short: bool) -> str:
     return run[0] + run[1:].lower()
 
 
-def _title(text: str, *, acronyms_short: bool) -> str:
+def _title_words(text: str, *, acronyms_short: bool) -> str:
     parts = _RUNS.split(text)
     return "".join(
         part if index % 2 else _title_run(part, acronyms_short=acronyms_short)
         for index, part in enumerate(parts)
+    )
+
+
+def _title(text: str, *, acronyms_short: bool) -> str:
+    chunks = _PHRASES.split(text)  # odd indices are the matched phrases
+    return "".join(
+        _PHRASE_DISPLAY[chunk] if index % 2 else _title_words(chunk, acronyms_short=acronyms_short)
+        for index, chunk in enumerate(chunks)
     )
 
 
