@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
@@ -10,19 +11,29 @@ from fastapi import FastAPI
 
 from aletheia_api import __version__
 from aletheia_api.api.routes import admin, chat, conversations, feedback, health
+from aletheia_api.jobs.retention import run_forever
 from aletheia_api.platform.errors import register_exception_handlers
 from aletheia_api.platform.logging import AccessLogMiddleware, configure_logging
-from aletheia_api.platform.readiness import ReadinessChecks, default_checks
+from aletheia_api.platform.readiness import ReadinessChecks
 from aletheia_api.platform.request_id import RequestIdMiddleware
 from aletheia_api.platform.settings import Settings, get_settings
 from aletheia_api.services.chat import ChatService
-from aletheia_api.services.container import close_resources
+from aletheia_api.services.container import close_resources, get_service
+from aletheia_api.services.health import app_checks
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    yield
-    close_resources(app)
+    settings: Settings = app.state.settings
+    job: asyncio.Task[None] | None = None
+    if settings.retention_enabled:  # NFR-PRIV-02: delete old conversations, feedback text and counters daily
+        job = asyncio.create_task(run_forever(lambda: get_service(app, "retention")))
+    try:
+        yield
+    finally:
+        if job is not None:
+            job.cancel()
+        close_resources(app)
 
 
 def create_app(
@@ -45,7 +56,7 @@ def create_app(
     if chat_service is not None:
         app.state.services["chat"] = chat_service
     app.state.readiness_checks = (
-        readiness_checks if readiness_checks is not None else default_checks(settings)
+        readiness_checks if readiness_checks is not None else app_checks(app, settings)
     )
 
     # Last added = outermost: RequestIdMiddleware wraps AccessLogMiddleware, so every access log

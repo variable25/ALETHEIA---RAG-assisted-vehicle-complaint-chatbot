@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     daily_spend_cap_eur: Decimal = Decimal("1.00")
     # Only true behind a proxy you control that sets X-Forwarded-For, otherwise clients could fake it.
     trust_forwarded_for: bool = False
+    # NFR-PRIV-02: the daily retention job runs inside the API unless it is run by a scheduler instead.
+    retention_enabled: bool = True
 
     def database_dsn(self, **extra: str | int) -> str:
         """libpq-style conninfo for the ``aletheia_api`` role.

@@ -30,6 +30,7 @@ from aletheia_api.repositories.db import create_pool
 from aletheia_api.repositories.feedback_repo import FeedbackRepository
 from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
+from aletheia_api.repositories.retention_repo import RetentionRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
 from aletheia_api.services.chat import ChatService
@@ -90,6 +91,7 @@ def build_resources(settings: Settings) -> Resources:
         ),
         "conversations": ConversationsService(conversations, records, chunks),
         "configs": registry,
+        "retention": RetentionRepository(pool.connection),
         "feedback": FeedbackService(
             FeedbackRepository(pool.connection),
             CostRepository(pool.connection),
