@@ -300,20 +300,43 @@ class ChatService:
         )
 
         text_parts: list[str] = []
+        finished = False
         events = self._events(route, early_error, standalone, filters, language, cfg, usage, trace_id)
-        async with aclosing(events) as stream:
-            async for event in stream:
-                if isinstance(event.data, TokenEvent):
-                    text_parts.append(event.data.text)
-                elif isinstance(event.data, DoneEvent | ErrorEvent):
-                    # Stored before the last event goes out: a client leaving right after it loses nothing.
-                    await self._persist(
-                        self._assistant_message(
-                            event.data, "".join(text_parts), message_id, conversation_id, language, trace_id
-                        ),
-                        session_id,
-                    )
-                yield event
+        try:
+            async with aclosing(events) as stream:
+                async for event in stream:
+                    if isinstance(event.data, TokenEvent):
+                        text_parts.append(event.data.text)
+                    elif isinstance(event.data, DoneEvent | ErrorEvent):
+                        # Stored before the last event goes out: leaving right after it loses nothing.
+                        finished = True
+                        await self._persist(
+                            self._assistant_message(
+                                event.data,
+                                "".join(text_parts),
+                                message_id,
+                                conversation_id,
+                                language,
+                                trace_id,
+                            ),
+                            session_id,
+                        )
+                    yield event
+        except (asyncio.CancelledError, GeneratorExit):
+            # Stop (FR-UI-03): what the user already saw stays in the conversation, marked "cancelled".
+            if text_parts and not finished:
+                partial = StoredMessage(
+                    id=message_id,
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    text="".join(text_parts),
+                    language=language,
+                    answer_type="answer",
+                    flags=["cancelled"],
+                    trace_id=trace_id,
+                )
+                await asyncio.shield(self._persist(partial, session_id))
+            raise
 
     # -- internals ------------------------------------------------------------------------------
 

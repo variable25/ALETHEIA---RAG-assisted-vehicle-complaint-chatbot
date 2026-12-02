@@ -1,12 +1,15 @@
-"""Builds the real ``ChatService`` (database pool, models, config) the first time it is needed.
+"""Builds the real services (database pool, models, config) the first time one of them is needed.
 
-Tests put their own service on ``app.state.chat_service``. In production nothing is built at import or
-at startup, so the app starts and ``/v1/health`` answers even when Postgres or Ollama are down.
+Tests put their own services in ``app.state.services`` (see ``create_app``). In production nothing is
+built at import or at startup, so the app starts and ``/v1/health`` answers even when Postgres or Ollama
+are down. One ``Resources`` bundle holds everything the services share: the connection pool, the repositories
+and the model client.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, cast
 
 from aletheia_model import BgeM3Embedder, LLMClient, OllamaChat
 from fastapi import FastAPI
@@ -25,46 +28,69 @@ from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
 from aletheia_api.services.chat import ChatService
+from aletheia_api.services.conversations import ConversationsService
 
 
-def build_chat_service(settings: Settings) -> tuple[ChatService, Any]:
-    """Returns the service and the connection pool (closed at shutdown)."""
+@dataclass
+class Resources:
+    """Everything built from the settings. ``services`` maps a service name to the object."""
+
+    pool: Any
+    services: dict[str, Any]
+
+
+def build_resources(settings: Settings) -> Resources:
     config = load_pipeline_config(settings.active_config, settings.config_dir)
     pool = create_pool(settings)
     pool.open(wait=False)
     chunks = ChunkRepository(pool.connection)
     records = RecordRepository(pool.connection)
+    conversations = ConversationRepository(pool.connection)
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
     reranker = create_reranker(config.retrieval.model_copy(update={"reranker_on": True}))
     llm = LLMClient(chat=OllamaChat(), embedder=BgeM3Embedder(), reranker=reranker)
     prompts = PromptStore(settings.prompts_dir)
-    service = ChatService(
-        retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
-        ranker=RerankStage(llm),
-        records=records,
-        generator=AnswerGenerator(llm),
-        prompts=prompts,
-        config=lambda: config,
-        count_records=chunks.count_allowed_records,
-        coverage=CoverageCache(records.get_coverage).get,
-        translator=QuestionTranslator(llm, prompts),
-        rewriter=FollowUpRewriter(llm, prompts),
-        conversations=ConversationRepository(pool.connection),
-    )
-    return service, pool
+    services: dict[str, Any] = {
+        "chat": ChatService(
+            retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
+            ranker=RerankStage(llm),
+            records=records,
+            generator=AnswerGenerator(llm),
+            prompts=prompts,
+            config=lambda: config,
+            count_records=chunks.count_allowed_records,
+            coverage=CoverageCache(records.get_coverage).get,
+            translator=QuestionTranslator(llm, prompts),
+            rewriter=FollowUpRewriter(llm, prompts),
+            conversations=conversations,
+        ),
+        "conversations": ConversationsService(conversations, records, chunks),
+    }
+    return Resources(pool=pool, services=services)
+
+
+def get_service(app: FastAPI, name: str) -> Any:
+    """The service ``name``: a test override if one was given, else the real one (built on first use)."""
+    overrides: dict[str, Any] = app.state.services
+    if name in overrides:
+        return overrides[name]
+    resources: Resources | None = getattr(app.state, "resources", None)
+    if resources is None:
+        resources = build_resources(app.state.settings)
+        app.state.resources = resources
+    return resources.services[name]
 
 
 def get_chat_service(app: FastAPI) -> ChatService:
-    service: ChatService | None = getattr(app.state, "chat_service", None)
-    if service is None:
-        service, pool = build_chat_service(app.state.settings)
-        app.state.chat_service = service
-        app.state.db_pool = pool
-    return service
+    return cast(ChatService, get_service(app, "chat"))
+
+
+def get_conversations_service(app: FastAPI) -> ConversationsService:
+    return cast(ConversationsService, get_service(app, "conversations"))
 
 
 def close_resources(app: FastAPI) -> None:
-    pool = getattr(app.state, "db_pool", None)
-    if pool is not None:
-        pool.close()
+    resources: Resources | None = getattr(app.state, "resources", None)
+    if resources is not None:
+        resources.pool.close()

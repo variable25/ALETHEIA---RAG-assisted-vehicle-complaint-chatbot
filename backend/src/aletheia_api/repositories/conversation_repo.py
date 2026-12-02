@@ -10,6 +10,7 @@ Conversations are looked up **with the session ID**, so one session can never re
 
 from __future__ import annotations
 
+import datetime
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,6 +39,56 @@ _RECENT = sql.SQL(
     """SELECT role::text, text, answer_type::text, language
        FROM messages WHERE conversation_id = %(id)s ORDER BY created_at DESC, id LIMIT %(limit)s"""
 )
+
+
+_LIST = sql.SQL(
+    """SELECT id, title, updated_at FROM conversations WHERE session_id = %(session_id)s
+       ORDER BY updated_at DESC, id LIMIT %(limit)s"""
+)
+_GET = sql.SQL(
+    "SELECT id, title, updated_at FROM conversations WHERE id = %(id)s AND session_id = %(session_id)s"
+)
+_MESSAGES = sql.SQL(
+    """SELECT m.id, m.role::text, m.text, m.answer_type::text, m.language, m.rewritten_question, m.filters,
+              m.citations, m.flags, m.trace_id, m.created_at, f.rating::text
+       FROM messages m LEFT JOIN feedback f ON f.message_id = m.id
+       WHERE m.conversation_id = %(id)s ORDER BY m.created_at, m.role"""
+)
+_RENAME = sql.SQL(
+    "UPDATE conversations SET title = %(title)s WHERE id = %(id)s AND session_id = %(session_id)s"
+)
+_DELETE = sql.SQL("DELETE FROM conversations WHERE id = %(id)s AND session_id = %(session_id)s")
+
+MAX_LISTED = 30  # FR-UI-07: the last 30 conversations of a session
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRow:
+    id: uuid.UUID
+    title: str
+    updated_at: datetime.datetime
+
+
+@dataclass(frozen=True, slots=True)
+class MessageRow:
+    id: uuid.UUID
+    role: str
+    text: str
+    answer_type: str | None
+    language: str | None
+    rewritten_question: str | None
+    filters: dict[str, Any]
+    citations: list[dict[str, Any]]
+    flags: list[str]
+    trace_id: str | None
+    created_at: datetime.datetime
+    rating: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationDetail:
+    conversation: ConversationRow
+    messages: list[MessageRow]
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +167,49 @@ class ConversationRepository:
                 return []
             rows = conn.execute(_RECENT, {"id": conversation_id, "limit": limit * 4}).fetchall()
         return _pair(list(reversed(rows)))[-limit:]
+
+    def list_conversations(self, session_id: str, limit: int = MAX_LISTED) -> list[ConversationRow]:
+        """The newest conversations of this session, most recently used first."""
+        with translate_db_errors("list_conversations"), self._connect() as conn:
+            rows = conn.execute(_LIST, {"session_id": session_id, "limit": min(limit, MAX_LISTED)}).fetchall()
+        return [ConversationRow(r[0], r[1], r[2]) for r in rows]
+
+    def get_conversation(self, conversation_id: uuid.UUID, session_id: str) -> ConversationDetail | None:
+        """A conversation with all its messages; ``None`` when it is not this session's."""
+        with translate_db_errors("get_conversation"), self._connect() as conn:
+            head = conn.execute(_GET, {"id": conversation_id, "session_id": session_id}).fetchone()
+            if head is None:
+                return None
+            rows = conn.execute(_MESSAGES, {"id": conversation_id}).fetchall()
+        messages = [
+            MessageRow(
+                id=r[0],
+                role=r[1],
+                text=r[2],
+                answer_type=r[3],
+                language=r[4],
+                rewritten_question=r[5],
+                filters=dict(r[6] or {}),
+                citations=list(r[7] or []),
+                flags=list(r[8] or []),
+                trace_id=r[9],
+                created_at=r[10],
+                rating=r[11],
+            )
+            for r in rows
+        ]
+        return ConversationDetail(ConversationRow(head[0], head[1], head[2]), messages)
+
+    def rename(self, conversation_id: uuid.UUID, session_id: str, title: str) -> bool:
+        with translate_db_errors("rename_conversation"), self._connect() as conn:
+            result = conn.execute(_RENAME, {"id": conversation_id, "session_id": session_id, "title": title})
+            return result.rowcount > 0
+
+    def delete(self, conversation_id: uuid.UUID, session_id: str) -> bool:
+        """Delete permanently (FR-UI-07: not hidden). Messages go with it; feedback keeps its rating."""
+        with translate_db_errors("delete_conversation"), self._connect() as conn:
+            result = conn.execute(_DELETE, {"id": conversation_id, "session_id": session_id})
+            return result.rowcount > 0
 
 
 def _pair(rows: list[tuple[Any, ...]]) -> list[Turn]:

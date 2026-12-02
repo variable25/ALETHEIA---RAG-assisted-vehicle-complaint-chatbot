@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any
@@ -108,6 +109,11 @@ WHERE r.type = 'recall' AND r.source_id = %(source_id)s AND ch.chunking_strategy
   {in_allowed}
 ORDER BY ch.chunk_index
 LIMIT %(limit)s"""
+)
+
+
+_CHUNKS = sql.SQL(
+    "SELECT id, record_id, text, start_offset, end_offset FROM chunks WHERE id = ANY(%(ids)s::uuid[])"
 )
 
 
@@ -293,3 +299,22 @@ class ChunkRepository:
             )
             for row in rows
         ]
+
+    def get_chunks(self, chunk_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, ScoredChunk]:
+        """Chunks by ID (for the sources of a stored answer). Missing IDs are absent."""
+        if not chunk_ids:
+            return {}
+        with translate_db_errors("get_chunks"), self._connect() as conn:
+            rows = conn.execute(_CHUNKS, {"ids": list(dict.fromkeys(chunk_ids))}).fetchall()
+        return {
+            row[0]: ScoredChunk(
+                chunk_id=row[0],
+                record_id=row[1],
+                score=0.0,
+                source="fused",
+                text=row[2],
+                start_offset=row[3],
+                end_offset=row[4],
+            )
+            for row in rows
+        }

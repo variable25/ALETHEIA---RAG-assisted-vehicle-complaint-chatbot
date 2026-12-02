@@ -1166,13 +1166,50 @@ async def test_FR_UI_07_the_answer_is_stored_before_the_last_event_reaches_the_c
     assert seen[-1] == "done"
 
 
-async def test_FR_GEN_05_a_stopped_answer_stores_only_the_question() -> None:
+async def test_FR_UI_03_a_stopped_answer_keeps_what_the_user_saw_marked_cancelled() -> None:
     conversations = FakeConversations()
     rig = conversational(conversations, None)
     stream = rig.service.stream(ChatRequest(question="Brakes?"), "t", "sess-A")
     assert (await anext(stream)).event == "meta"
     assert (await anext(stream)).event == "token"
     await stream.aclose()  # Stop
+
+    assert [m.role for m, _, _ in conversations.saved] == ["user", "assistant"]
+    partial = conversations.saved[1][0]
+    assert partial.flags == ["cancelled"]
+    assert partial.text == "Brakes may fail [2]. "  # exactly the sentence that was sent
+    assert (partial.answer_type, partial.citations) == ("answer", [])
+
+
+async def test_FR_UI_03_cancelling_the_request_task_also_keeps_the_partial_answer() -> None:
+    conversations = FakeConversations()
+    release = asyncio.Event()
+
+    class Slow(FakeGenerator):
+        async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:  # type: ignore[override]
+            yield TextDelta("First sentence. ")
+            yield TextDelta("Second")
+            await release.wait()
+
+    rig = conversational(conversations, None, generator=Slow([]))
+
+    async def consume() -> None:
+        async for _ in rig.service.stream(ChatRequest(question="Brakes?"), "t", "sess-A"):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.05)
+    task.cancel()  # what the server does when the browser closes the connection
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [m.flags for m, _, _ in conversations.saved if m.role == "assistant"] == [["cancelled"]]
+
+
+async def test_FR_UI_03_a_stop_before_any_text_stores_no_answer() -> None:
+    conversations = FakeConversations()
+    stream = conversational(conversations, None).service.stream(ChatRequest(question="Brakes?"), "t", "s")
+    assert (await anext(stream)).event == "meta"
+    await stream.aclose()
     assert [m.role for m, _, _ in conversations.saved] == ["user"]
 
 

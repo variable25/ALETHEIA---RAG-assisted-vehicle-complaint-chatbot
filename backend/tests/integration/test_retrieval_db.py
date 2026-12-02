@@ -657,3 +657,122 @@ def test_NFR_SEC_03_api_role_may_write_conversations_and_messages(corpus: Corpus
     _exchange(repo, conversation, session, "question", "answer", first=True)
 
     assert [t.answer for t in repo.recent_turns(conversation, session, 3)] == ["answer"]
+
+
+# --- BE-12: list, read, rename, delete ---------------------------------------------------------
+
+
+def test_FR_UI_07_list_is_newest_first_limited_to_30_and_only_this_sessions(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    session, other = f"sess-{corpus.suffix}", f"other-{corpus.suffix}"
+    ids: list[uuid.UUID] = []
+    for i in range(32):
+        conversation = uuid.uuid4()
+        ids.append(conversation)
+        _stamp(repo, _msg(conversation, "user", f"question {i}"), session, title=f"question {i}")
+        corpus.conn.execute(
+            "UPDATE conversations SET updated_at = clock_timestamp() WHERE id = %s", (conversation,)
+        )
+    foreign = uuid.uuid4()
+    _stamp(repo, _msg(foreign, "user", "not yours"), other, title="not yours")
+
+    listed = repo.list_conversations(session)
+
+    assert len(listed) == 30
+    assert [c.id for c in listed] == list(reversed(ids))[:30]  # newest first
+    assert foreign not in {c.id for c in listed}
+    assert repo.list_conversations(other)[0].id == foreign
+    assert repo.list_conversations("nobody") == []
+
+
+def test_FR_UI_07_get_returns_messages_in_order_with_the_rating(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    user = _msg(conversation, "user", "Brake recalls?", language="en", filters={"make": "FORD"})
+    answer = _msg(
+        conversation,
+        "assistant",
+        "Recall X [1].",
+        "answer",
+        citations=[{"n": 1, "record_id": "recall:X", "chunk_id": str(uuid.uuid4()), "offsets": [0, 4]}],
+    )
+    _stamp(repo, user, session, title="Brake recalls?")
+    _stamp(repo, answer, session)
+    corpus.conn.execute(
+        "INSERT INTO feedback (message_id, rating) VALUES (%s, 'down'::rating_value)", (answer.id,)
+    )
+
+    detail = repo.get_conversation(conversation, session)
+
+    assert detail is not None
+    assert detail.conversation.title == "Brake recalls?"
+    assert [m.role for m in detail.messages] == ["user", "assistant"]
+    assert detail.messages[0].filters == {"make": "FORD"} and detail.messages[0].rating is None
+    assert detail.messages[1].rating == "down"
+    assert detail.messages[1].citations[0]["record_id"] == "recall:X"
+    assert repo.get_conversation(conversation, "someone-else") is None
+    assert repo.get_conversation(uuid.uuid4(), session) is None
+
+
+def test_FR_UI_07_rename_and_delete_only_work_for_the_owner_and_delete_is_permanent(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _exchange(repo, conversation, session, "question", "answer", first=True)
+
+    assert repo.rename(conversation, "someone-else", "hijacked") is False
+    assert repo.rename(conversation, session, "Better title") is True
+    row = corpus.conn.execute("SELECT title FROM conversations WHERE id = %s", (conversation,)).fetchone()
+    assert row == ("Better title",)
+
+    assert repo.delete(conversation, "someone-else") is False
+    assert repo.delete(conversation, session) is True
+    assert repo.delete(conversation, session) is False  # already gone
+    left = corpus.conn.execute(
+        "SELECT count(*) FROM messages WHERE conversation_id = %s", (conversation,)
+    ).fetchone()
+    assert left == (0,)  # the messages went with it
+
+
+def test_FR_UI_07_feedback_survives_the_deletion_of_its_conversation(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    answer = _msg(conversation, "assistant", "answer", "answer")
+    _stamp(repo, _msg(conversation, "user", "q"), session, title="q")
+    _stamp(repo, answer, session)
+    corpus.conn.execute(
+        "INSERT INTO feedback (message_id, rating) VALUES (%s, 'up'::rating_value)", (answer.id,)
+    )
+
+    repo.delete(conversation, session)
+
+    row = corpus.conn.execute(
+        "SELECT rating::text, message_id FROM feedback WHERE rating = 'up' AND message_id IS NULL"
+        " AND created_at >= now() - interval '1 minute'"
+    ).fetchone()
+    assert row is not None  # the rating stays, detached (90-day feedback retention)
+
+
+def test_FR_UI_07_chunks_of_stored_citations_can_be_read_again(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    record = corpus.add_record(f"CH-{sfx}", f"CHMAKE{sfx}", "ALPHA")
+    chunk_id = corpus.add_chunk(record, "The passage that was cited.")
+    repo = ChunkRepository(locked(corpus.conn))
+
+    found = repo.get_chunks([chunk_id, uuid.uuid4()])
+
+    assert set(found) == {chunk_id}
+    assert found[chunk_id].text == "The passage that was cited." and found[chunk_id].record_id == record
+    assert repo.get_chunks([]) == {}
+
+
+def test_NFR_SEC_03_api_role_can_read_list_rename_and_delete(corpus: Corpus) -> None:
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _exchange(repo, conversation, session, "question", "answer", first=True)
+
+    assert [c.id for c in repo.list_conversations(session)] == [conversation]
+    detail = repo.get_conversation(conversation, session)
+    assert detail is not None and len(detail.messages) == 2
+    assert repo.rename(conversation, session, "new") is True
+    assert repo.delete(conversation, session) is True
