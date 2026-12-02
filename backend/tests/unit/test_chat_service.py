@@ -18,10 +18,11 @@ from aletheia_api.app import create_app
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.context import PromptSource
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.refusal import refusal_text
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.settings import Settings
-from aletheia_api.repositories.record_repo import RecordInfo
+from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
@@ -29,7 +30,7 @@ from aletheia_api.retrieval.models import (
     ScoredChunk,
 )
 from aletheia_api.retrieval.rerank import RankedContext
-from aletheia_api.services.chat import REFUSAL_TEXT, ChatService, SseEvent
+from aletheia_api.services.chat import ChatService, SseEvent
 from aletheia_model import LLMTimeoutError, LLMUnavailableError
 
 PROMPTS = Path(__file__).resolve().parents[3] / "model" / "prompts"
@@ -166,6 +167,7 @@ class Rig:
         rank: RankedContext | None = None,
         generator: FakeGenerator | None = None,
         count: int = 1234,
+        coverage: CoverageInfo | None = None,
     ) -> None:
         chunks = [chunk(1), chunk(2), chunk(3)]
         self.retriever = FakeRetriever(retrieved if retrieved is not None else chunks)
@@ -181,6 +183,7 @@ class Rig:
             prompts=PromptStore(PROMPTS),
             config=lambda: CONFIG,
             count_records=lambda filters: count,
+            coverage=lambda: coverage,
         )
 
     async def run(self, **request: Any) -> list[SseEvent]:
@@ -324,14 +327,14 @@ async def test_FR_RET_04_below_threshold_refuses_without_calling_the_llm() -> No
     assert rig.generator.calls == []
     sources = data(events, "sources")
     assert sources["cited"] == [] and sources["also_retrieved"] == []
-    assert sources["no_sources"] == {
-        "records_searched": 1234,
-        "best_score": 0.02,
-        "threshold": 0.05,
-        "llm_called": False,
-        "nearest": [],
-        "suggestions": [],
-    }
+    no_sources = sources["no_sources"]
+    assert (no_sources["records_searched"], no_sources["best_score"], no_sources["threshold"]) == (
+        1234,
+        0.02,
+        0.05,
+    )
+    assert no_sources["llm_called"] is False
+    assert len(no_sources["suggestions"]) == 2
     done = data(events, "done")
     assert done["answer_type"] == "refusal"
     assert done["citations"] == []
@@ -342,7 +345,7 @@ async def test_FR_GEN_04_refusal_text_follows_the_answer_language(language: str)
     rig = Rig(rank=ranked([], refuse=True, reason="no_candidates"))
     events = await rig.run(ui_language=language)
     token = next(e for e in events if e.event == "token")
-    assert token.data.text == REFUSAL_TEXT[language]  # type: ignore[attr-defined]
+    assert token.data.text == refusal_text(language, None)  # type: ignore[attr-defined]
 
 
 # --- errors -----------------------------------------------------------------------------------
@@ -650,3 +653,94 @@ async def test_FR_GEN_09_small_talk_ignores_filters_and_never_errors_on_them() -
     rig = Rig(retrieved=NoMatchingRecordsError("none"))
     events = await rig.run(question="Thanks!", filters={"make": "NOPE"})
     assert names(events) == ["meta", "token", "sources", "done"]
+
+
+# --- FR-GEN-04: the refusal response -------------------------------------------------------------
+
+
+def refusing(**kwargs: Any) -> Rig:
+    return Rig(
+        rank=ranked([], refuse=True, reason="below_threshold", best_score=0.21, threshold=0.45), **kwargs
+    )
+
+
+async def test_FR_GEN_04_refusal_text_states_the_coverage_with_the_last_load_date() -> None:
+    import datetime
+
+    rig = refusing(coverage=CoverageInfo(2019, 2025, datetime.date(2026, 11, 28)))
+    events = await rig.run()
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "can't answer that from the data" in token
+    assert "model years 2019 to 2025" in token and "last loaded 2026-11-28" in token
+
+
+async def test_FR_GEN_04_refusal_has_type_refusal_zero_citations_and_no_cited_sources() -> None:
+    events = await refusing().run()
+    done = data(events, "done")
+    assert done["answer_type"] == "refusal"
+    assert done["citations"] == []
+    sources = data(events, "sources")
+    assert sources["cited"] == [] and sources["also_retrieved"] == []
+    assert names(events) == ["meta", "token", "sources", "done"]
+
+
+async def test_FR_GEN_04_no_sources_details_show_records_searched_best_score_threshold_and_llm_skipped() -> (
+    None
+):
+    rig = refusing(count=5678)
+    no_sources = data(await rig.run(), "sources")["no_sources"]
+    assert no_sources["records_searched"] == 5678
+    assert (no_sources["best_score"], no_sources["threshold"]) == (0.21, 0.45)
+    assert no_sources["llm_called"] is False
+    assert rig.generator.calls == []
+
+
+async def test_FR_GEN_04_nearest_records_are_listed_without_numbers_as_not_relevant_enough() -> None:
+    no_sources = data(await refusing().run(), "sources")["no_sources"]
+    nearest = no_sources["nearest"]
+    assert [c["record_id"] for c in nearest] == ["recall:R1", "recall:R2", "recall:R3"]
+    assert all(c["n"] is None for c in nearest)
+    assert nearest[0]["title"] == "Title 1" and nearest[0]["excerpt"]
+
+
+async def test_FR_GEN_04_at_most_three_nearest_records() -> None:
+    many = [chunk(n) for n in range(1, 8)]
+    rig = Rig(retrieved=many, rank=ranked([], refuse=True, reason="below_threshold"))
+    # records R4..R7 do not exist in the fake database: only existing ones are listed
+    assert len(data(await rig.run(), "sources")["no_sources"]["nearest"]) == 3
+
+
+async def test_FR_GEN_04_two_suggestions_from_the_users_filters() -> None:
+    events = await refusing().run(filters={"make": "Ford", "model": "F-150"})
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    assert suggestions == [
+        "Are there recalls for the Ford F-150?",
+        "What do owners complain about with the Ford F-150?",
+    ]
+
+
+async def test_FR_GEN_04_suggestions_and_text_follow_the_language() -> None:
+    events = await refusing().run(ui_language="de")
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    assert suggestions[0].startswith("Gibt es Rückrufe für")
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "nicht beantworten" in token
+
+
+async def test_FR_GEN_04_refusal_without_any_candidates_still_has_generic_suggestions() -> None:
+    rig = Rig(
+        retrieved=[], rank=ranked([], refuse=True, reason="no_candidates", best_score=None, threshold=None)
+    )
+    no_sources = data(await rig.run(), "sources")["no_sources"]
+    assert no_sources["nearest"] == []
+    assert len(no_sources["suggestions"]) == 2
+    assert no_sources["best_score"] is None
+
+
+async def test_FR_GEN_04_refusal_text_and_suggestions_contain_no_citation_markers_or_record_text() -> None:
+    events = await refusing().run()
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    for text in [token, *suggestions]:
+        assert "[" not in text
+        assert "Text of chunk" not in text

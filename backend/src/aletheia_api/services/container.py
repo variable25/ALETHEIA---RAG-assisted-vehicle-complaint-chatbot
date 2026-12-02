@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from aletheia_api.generation.answer import AnswerGenerator
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.refusal import CoverageCache
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
@@ -42,6 +43,7 @@ def build_chat_service(settings: Settings) -> tuple[ChatService, Any]:
         prompts=PromptStore(settings.prompts_dir),
         config=lambda: config,
         count_records=chunks.count_allowed_records,
+        coverage=CoverageCache(records.get_coverage).get,
     )
     return service, pool
 

@@ -498,3 +498,15 @@ def test_FR_GEN_01_record_infos_have_vehicles_years_components_and_date(corpus: 
 
 def test_FR_GEN_01_record_infos_for_no_ids_do_not_query(corpus: Corpus) -> None:
     assert RecordRepository(locked(corpus.conn)).get_infos([]) == {}
+
+
+def test_FR_GEN_04_coverage_has_model_year_range_and_last_successful_load(corpus: Corpus) -> None:
+    sfx = corpus.suffix
+    corpus.add_record(f"COV-{sfx}", f"COVMAKE{sfx}", "ALPHA", 2018)
+    corpus.add_record(f"COV2-{sfx}", f"COVMAKE{sfx}", "ALPHA", 2026)
+
+    coverage = RecordRepository(locked(corpus.conn)).get_coverage()
+
+    assert coverage.year_min is not None and coverage.year_min <= 2018
+    assert coverage.year_max is not None and coverage.year_max >= 2026
+    assert coverage.last_loaded is not None  # the fixture run is a finished, successful run

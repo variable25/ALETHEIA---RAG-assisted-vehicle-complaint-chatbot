@@ -48,11 +48,12 @@ from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.router import classify
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.validation import SentenceSplitter, check_sentence
 from aletheia_api.platform.pipeline_config import PipelineConfig
-from aletheia_api.repositories.record_repo import RecordInfo
+from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
@@ -65,13 +66,7 @@ logger = logging.getLogger(__name__)
 
 EXCERPT_CHARS = 160
 
-REFUSAL_TEXT: dict[str, str] = {
-    "en": "I can't answer that from the recall and complaint data I have. Try another question about "
-    "recalls or complaints for a specific make, model or component.",
-    "de": "Das kann ich mit den vorhandenen Rückruf- und Beschwerdedaten nicht beantworten. Stellen Sie "
-    "gern eine andere Frage zu Rückrufen oder Beschwerden für eine bestimmte Marke, ein Modell "
-    "oder eine Komponente.",
-}
+MAX_NEAREST = 3  # cards under "Nearest records, not relevant enough"
 
 ERROR_MESSAGES: dict[str, str] = {
     "no_matching_records": "No records match these filters. Change or clear the filters and try again.",
@@ -145,6 +140,10 @@ def _add(flags: list[Flag], flag: Flag) -> None:
         flags.append(flag)
 
 
+def _no_coverage() -> CoverageInfo | None:
+    return None
+
+
 def _excerpt(text: str) -> str:
     flat = " ".join(text.split())
     return flat if len(flat) <= EXCERPT_CHARS else flat[: EXCERPT_CHARS - 1].rstrip() + "…"
@@ -178,6 +177,7 @@ class ChatService:
         prompts: PromptStore,
         config: Callable[[], PipelineConfig],
         count_records: Callable[[Filters], int],
+        coverage: Callable[[], CoverageInfo | None] = _no_coverage,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -186,6 +186,7 @@ class ChatService:
         self._prompts = prompts
         self._config = config
         self._count_records = count_records
+        self._coverage = coverage
 
     async def stream(self, request: ChatRequest, trace_id: str) -> AsyncGenerator[SseEvent, None]:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
@@ -244,14 +245,14 @@ class ChatService:
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []
 
         if ranked.refuse:
-            async for event in self._refusal(filters, language, ranked, flags):
+            async for event in self._refusal(filters, language, ranked, flags, candidates):
                 yield event
             return
 
         infos = await asyncio.to_thread(self._records.get_infos, [c.record_id for c in ranked.chunks])
         sources = number_sources(ranked.chunks, infos)
         if not sources:  # the records vanished between the search and the lookup (an ingestion ran)
-            async for event in self._refusal(filters, language, ranked, flags):
+            async for event in self._refusal(filters, language, ranked, flags, candidates):
                 yield event
             return
 
@@ -268,7 +269,9 @@ class ChatService:
         flags.extend(f for f in outcome.flags if f not in flags)
 
         if not outcome.text.strip():  # every sentence was removed: nothing is left to deliver
-            async for event in self._refusal(filters, language, ranked, flags, llm_called=True):
+            async for event in self._refusal(
+                filters, language, ranked, flags, [s.chunk for s in sources], llm_called=True
+            ):
                 yield event
             return
 
@@ -363,10 +366,22 @@ class ChatService:
         language: Language,
         ranked: RankedContext,
         flags: list[Flag],
+        nearest: list[ScoredChunk],
         llm_called: bool = False,
     ) -> AsyncGenerator[SseEvent, None]:
-        searched = await asyncio.to_thread(self._count_records, filters)
-        yield SseEvent("token", TokenEvent(text=REFUSAL_TEXT[language]))
+        """Refusal (FR-GEN-04): text with coverage, then the "No supporting sources found" details.
+
+        No citations and no facts: the text is a template, the suggestions come from the filters or the
+        vehicle of the nearest records, and the nearest records are shown as not relevant enough.
+        """
+        near = nearest[:MAX_NEAREST]
+        searched, infos, coverage = await asyncio.gather(
+            asyncio.to_thread(self._count_records, filters),
+            asyncio.to_thread(self._records.get_infos, [c.record_id for c in near]),
+            asyncio.to_thread(self._coverage),
+        )
+        cards = number_sources(near, infos)
+        yield SseEvent("token", TokenEvent(text=refusal_text(language, coverage)))
         yield SseEvent(
             "sources",
             SourcesEvent(
@@ -375,6 +390,8 @@ class ChatService:
                     best_score=ranked.best_score,
                     threshold=ranked.threshold,
                     llm_called=llm_called,
+                    nearest=[_card(c, with_number=False) for c in cards],
+                    suggestions=suggestions(language, filters, [c.info for c in cards]),
                 )
             ),
         )

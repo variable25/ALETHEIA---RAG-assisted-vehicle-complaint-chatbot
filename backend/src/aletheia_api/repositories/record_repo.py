@@ -24,6 +24,22 @@ FROM records r WHERE r.id = ANY(%(ids)s::text[])"""
 )
 
 
+_COVERAGE = sql.SQL(
+    """SELECT (SELECT min(model_year) FROM record_vehicles),
+       (SELECT max(model_year) FROM record_vehicles),
+       (SELECT max(finished_at) FROM ingestion_runs WHERE status IN ('success', 'partial'))"""
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageInfo:
+    """What the loaded data covers (FR-ING-04): model years and when it was last loaded."""
+
+    year_min: int | None
+    year_max: int | None
+    last_loaded: datetime.date | None
+
+
 @dataclass(frozen=True, slots=True)
 class RecordInfo:
     """What the prompt and the source cards show about one record."""
@@ -67,3 +83,16 @@ class RecordRepository:
             )
             for row in rows
         }
+
+    def get_coverage(self) -> CoverageInfo:
+        """Model-year range of the loaded records and the date of the last successful load."""
+        with translate_db_errors("get_coverage"), self._connect() as conn:
+            row = conn.execute(_COVERAGE).fetchone()
+        if row is None:
+            return CoverageInfo(None, None, None)
+        loaded = row[2]
+        return CoverageInfo(
+            year_min=int(row[0]) if row[0] is not None else None,
+            year_max=int(row[1]) if row[1] is not None else None,
+            last_loaded=loaded.date() if loaded is not None else None,
+        )
