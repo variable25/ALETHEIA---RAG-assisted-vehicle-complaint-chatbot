@@ -106,3 +106,10 @@ def test_FR_ING_05_content_hash_field_boundaries_cannot_collide() -> None:
 def test_FR_ING_05_content_hash_handles_unicode() -> None:
     assert make_content_hash("Bremsleitung für ä") == make_content_hash("Bremsleitung für ä")
     assert len(make_content_hash("\U0001f697")) == 64
+
+
+@pytest.mark.parametrize("campaign", ["21V00B000", "21V00A000", "21v00n000"])
+def test_FR_ING_02_campaign_numbers_with_letter_in_sequence_are_valid(campaign: str) -> None:
+    assert is_campaign_number(campaign)
+    assert recall_id(campaign) == f"recall:{campaign.upper()}"
+    assert extract_campaign_numbers(f"see {campaign}") == [campaign.upper()]
