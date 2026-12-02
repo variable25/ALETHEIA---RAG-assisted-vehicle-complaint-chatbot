@@ -53,6 +53,17 @@ def test_FR_OBS_02_from_mapping_rejects_bad_entries(bad: dict[str, dict[str, obj
         PriceTable.from_mapping(bad)
 
 
+def test_FR_OBS_02_negative_prices_are_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        ModelPrice(input_per_1k=Decimal("-0.1"), output_per_1k=Decimal(0))
+    with pytest.raises(ValueError, match="invalid price entry"):
+        PriceTable.from_mapping({"m": {"input_per_1k": 0.1, "output_per_1k": -1}})
+    path = tmp_path / "neg.yaml"
+    path.write_text("m:\n  input_per_1k: -0.5\n  output_per_1k: 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid price entry"):
+        PriceTable.from_yaml(path)
+
+
 def test_FR_OBS_02_from_yaml_flat_and_nested(tmp_path: Path) -> None:
     flat = tmp_path / "flat.yaml"
     flat.write_text("mistral-small:\n  input_per_1k: 0.0001\n  output_per_1k: 0.0003\n", encoding="utf-8")

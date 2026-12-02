@@ -121,6 +121,38 @@ def test_NFR_AVL_02_ollama_connect_error_is_unavailable_not_retryable() -> None:
     assert stream_err.value.status_code is None
 
 
+@pytest.mark.parametrize(
+    "make_exc",
+    [
+        lambda r: httpx.DecodingError("bad gzip", request=r),
+        lambda r: httpx.TooManyRedirects("loop", request=r),
+        lambda r: httpx.HTTPError("generic"),
+        lambda r: httpx.StreamConsumed(),
+    ],
+    ids=["decoding", "redirects", "http_error", "stream_error"],
+)
+def test_SRS_6_4_ollama_decoding_error_maps_to_unavailable(make_exc) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise make_exc(request)
+
+    chat = make(httpx.MockTransport(handler))
+    with pytest.raises(LLMUnavailableError) as stream_err:
+        list(chat.stream(MESSAGES, 8, 0.0))
+    with pytest.raises(LLMUnavailableError) as complete_err:
+        chat.complete(MESSAGES)
+    assert stream_err.value.retryable is False
+    assert complete_err.value.retryable is False
+
+
+def test_SRS_6_4_ollama_negative_token_counts_map_to_unavailable() -> None:
+    body = ndjson({"message": {"content": ""}, "done": True, "prompt_eval_count": -1, "eval_count": 2})
+    with pytest.raises(LLMUnavailableError, match="token counts"):
+        list(make(httpx.MockTransport(lambda r: httpx.Response(200, content=body))).stream(MESSAGES, 8, 0))
+    neg = {"message": {"content": "x"}, "prompt_eval_count": 3, "eval_count": -5}
+    with pytest.raises(LLMUnavailableError, match="token counts"):
+        make(httpx.MockTransport(lambda r: httpx.Response(200, json=neg))).complete(MESSAGES)
+
+
 def test_SRS_6_4_ollama_stream_error_line_and_truncated_stream() -> None:
     err_body = ndjson({"error": "model crashed"})
     with pytest.raises(LLMUnavailableError, match="model crashed"):

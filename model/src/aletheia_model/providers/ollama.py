@@ -97,7 +97,7 @@ class OllamaChat:
                         yield Chunk(text=text)
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError(f"Ollama request timed out: {exc!r}") from exc
-        except httpx.TransportError as exc:
+        except (httpx.HTTPError, httpx.StreamError) as exc:
             raise LLMUnavailableError(f"Ollama connection failed: {exc!r}") from exc
         if not done_seen:
             raise LLMUnavailableError("Ollama stream ended before the final message")
@@ -110,7 +110,7 @@ class OllamaChat:
             response = self._client.post(f"{self.base_url}/api/chat", json=payload, timeout=self._timeout)
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError(f"Ollama request timed out: {exc!r}") from exc
-        except httpx.TransportError as exc:
+        except (httpx.HTTPError, httpx.StreamError) as exc:
             raise LLMUnavailableError(f"Ollama connection failed: {exc!r}") from exc
         if response.status_code >= 400:
             raise self._status_error(response)
@@ -177,10 +177,13 @@ class OllamaChat:
 
     @staticmethod
     def _usage(data: dict[str, object]) -> Usage:
-        return Usage(
-            input_tokens=_as_int(data.get("prompt_eval_count")),
-            output_tokens=_as_int(data.get("eval_count")),
-        )
+        try:
+            return Usage(
+                input_tokens=_as_int(data.get("prompt_eval_count")),
+                output_tokens=_as_int(data.get("eval_count")),
+            )
+        except ValidationError as exc:  # e.g. negative token counts
+            raise LLMUnavailableError(f"Ollama sent invalid token counts: {exc}") from exc
 
     @staticmethod
     def _status_error(response: httpx.Response) -> LLMUnavailableError:

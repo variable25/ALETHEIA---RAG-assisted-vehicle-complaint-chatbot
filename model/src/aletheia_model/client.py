@@ -19,6 +19,16 @@ Design notes
   (the retry sleep counts). The sync ``complete`` cannot interrupt a blocking provider call, so it
   relies on the provider's own timeout per attempt and only checks the total budget between attempts;
   ``acomplete`` enforces the total budget strictly.
+* Errors: any non-``LLMError`` exception raised by a provider is wrapped into a non-retryable
+  ``LLMUnavailableError`` (stream, complete, acomplete), so callers never see raw library errors.
+
+Consumer rules
+--------------
+* Consumers of ``stream()`` must iterate it inside ``contextlib.aclosing(...)`` (or call ``aclose()``
+  themselves). An async generator that is simply abandoned is only finalised later by the event loop,
+  so the upstream request would not be cancelled promptly when the browser presses Stop.
+* Known limitation (follow-up): after a timeout or Stop, the upstream request is cancelled at the next
+  chunk boundary or when the provider's own read timeout fires, not instantly.
 """
 
 from __future__ import annotations
@@ -56,6 +66,11 @@ _RETRY_DELAY_RANGE_S = (1.0, 3.0)
 _NO_USAGE = Usage(input_tokens=0, output_tokens=0)
 
 
+def _unexpected(exc: Exception) -> LLMUnavailableError:
+    """Wrap a raw provider/library exception so the API never sees it (non-retryable)."""
+    return LLMUnavailableError(f"provider failed: {type(exc).__name__}: {exc}")
+
+
 @dataclass(frozen=True, slots=True)
 class _Event:
     """A message from the provider thread: a chunk, an error, or (both empty) end of stream."""
@@ -65,6 +80,8 @@ class _Event:
 
 
 class LLMClient:
+    """The only gateway to models. See the module docstring for the retry, timeout and Stop rules."""
+
     def __init__(
         self,
         chat: ChatProvider,
@@ -103,9 +120,7 @@ class LLMClient:
             raise ProviderNotConfiguredError("no embedding provider is configured")
         with self._timed_span("llm.embed", embedder.model_id) as span:
             span.set_attribute("count", len(texts))
-            vectors = embedder.embed(texts)
-            span.set_attribute("cost_eur", self.cost(_NO_USAGE, embedder.model_id))
-            return vectors
+            return embedder.embed(texts)
 
     def rerank(self, query: str, docs: list[str], n: int) -> list[Scored]:
         reranker = self._reranker
@@ -113,9 +128,7 @@ class LLMClient:
             raise ProviderNotConfiguredError("no reranker is configured")
         with self._timed_span("llm.rerank", reranker.model_id) as span:
             span.set_attribute("count", len(docs))
-            ranked = reranker.rerank(query, docs, n)
-            span.set_attribute("cost_eur", self.cost(_NO_USAGE, reranker.model_id))
-            return ranked
+            return reranker.rerank(query, docs, n)
 
     async def aembed(self, texts: list[str]) -> list[list[float]]:
         return await asyncio.to_thread(self.embed, texts)
@@ -139,6 +152,8 @@ class LLMClient:
                     if delay is None:
                         raise
                     self._sync_sleep(delay)
+                except Exception as exc:
+                    raise _unexpected(exc) from exc
             span.set_attribute("attempts", attempt)
             return self._priced(completion, span)
 
@@ -163,6 +178,8 @@ class LLMClient:
                     if delay is None:
                         raise
                     await self._sleep(delay)
+                except Exception as exc:
+                    raise _unexpected(exc) from exc
             span.set_attribute("attempts", attempt)
             return self._priced(completion, span)
 
@@ -291,8 +308,10 @@ class LLMClient:
                     return
                 put(_Event(chunk=chunk))
             put(_Event())
-        except Exception as exc:
+        except LLMError as exc:
             put(_Event(error=exc))
+        except Exception as exc:
+            put(_Event(error=_unexpected(exc)))
         finally:
             close = cast("Callable[[], object] | None", getattr(iterator, "close", None))
             if close is not None:
@@ -333,9 +352,13 @@ class LLMClient:
             status = "ok"
             try:
                 yield span
-            except Exception as exc:
-                status = "error"
-                span.set_attribute("error", type(exc).__name__)
+            except BaseException as exc:
+                if isinstance(exc, asyncio.CancelledError):
+                    status = "cancelled"
+                    span.set_attribute("cancelled", True)
+                else:
+                    status = "error"
+                    span.set_attribute("error", type(exc).__name__)
                 raise
             finally:
                 span.set_attribute("status", status)

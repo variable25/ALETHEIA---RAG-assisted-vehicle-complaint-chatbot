@@ -1,6 +1,7 @@
 """LLMClient tests with fake providers, fake tracer and injected sleep/jitter (no network)."""
 
 import asyncio
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -515,7 +516,7 @@ def test_SRS_6_4_embed_routes_to_embedder_with_span() -> None:
     assert span.name == "llm.embed" and span.ended
     assert span.attrs["model"] == "bge-m3"
     assert span.attrs["count"] == 2
-    assert span.attrs["cost_eur"] == Decimal(0)  # not in PRICES, counted as free
+    assert "cost_eur" not in span.attrs  # local embedder: no price lookup, no warning
     assert "latency_ms" in span.attrs
 
 
@@ -560,6 +561,58 @@ def test_SRS_6_4_provider_failure_is_recorded_on_span() -> None:
     assert tracer.spans[0].attrs["status"] == "error"
     assert tracer.spans[0].attrs["error"] == "RuntimeError"
     assert tracer.spans[0].ended
+
+
+def test_FR_OBS_02_embed_and_rerank_do_not_warn_about_missing_price(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = LLMClient(FakeChat(), embedder=FakeEmbedder(), reranker=FakeReranker(), prices=PRICES)
+    with caplog.at_level(logging.WARNING):
+        client.embed(["a"])
+        client.rerank("q", ["a"], 1)
+    assert "no price" not in caplog.text
+
+
+async def test_NFR_AVL_02_acomplete_cancel_marks_span_cancelled() -> None:
+    def slow() -> Completion:
+        time.sleep(0.3)
+        return completion()
+
+    tracer = FakeTracer()
+    client = make_client(FakeChat(slow), tracer=tracer)
+    task = asyncio.create_task(client.acomplete(MESSAGES))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (span,) = tracer.spans
+    assert span.attrs["status"] == "cancelled"
+    assert span.attrs["cancelled"] is True
+    assert span.ended
+
+
+async def test_NFR_AVL_02_stream_wraps_raw_provider_errors() -> None:
+    chat = FakeChat(RuntimeError("socket exploded"), tokens("x"))
+    with pytest.raises(LLMUnavailableError) as err:
+        await collect(make_client(chat))
+    assert err.value.retryable is False
+    assert chat.stream_calls == 1
+
+    mid = FakeChat([Chunk(text="a"), ValueError("bad frame")])
+    with pytest.raises(LLMUnavailableError):
+        await collect(make_client(mid))
+
+
+def test_NFR_AVL_02_complete_wraps_raw_provider_errors() -> None:
+    with pytest.raises(LLMUnavailableError) as err:
+        make_client(FakeChat(RuntimeError("boom"))).complete(MESSAGES)
+    assert err.value.retryable is False
+
+
+async def test_NFR_AVL_02_acomplete_wraps_raw_provider_errors() -> None:
+    with pytest.raises(LLMUnavailableError) as err:
+        await make_client(FakeChat(RuntimeError("boom"))).acomplete(MESSAGES)
+    assert err.value.retryable is False
 
 
 # -- defaults ----------------------------------------------------------------------------------------

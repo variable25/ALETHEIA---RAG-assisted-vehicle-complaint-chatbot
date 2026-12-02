@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from aletheia_model.types import Usage
 
@@ -24,8 +24,8 @@ class ModelPrice(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    input_per_1k: Decimal
-    output_per_1k: Decimal
+    input_per_1k: Decimal = Field(ge=0)
+    output_per_1k: Decimal = Field(ge=0)
 
 
 def _to_decimal(value: object) -> Decimal:
