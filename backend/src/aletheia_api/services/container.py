@@ -46,6 +46,7 @@ from aletheia_api.services.chat import ChatService
 from aletheia_api.services.configs import ConfigRegistry
 from aletheia_api.services.conversations import ConversationsService
 from aletheia_api.services.feedback import FeedbackService
+from aletheia_api.services.records import RecordsService
 
 
 @dataclass
@@ -76,6 +77,7 @@ def build_resources(settings: Settings) -> Resources:
     chunks = ChunkRepository(pool.connection)
     records = RecordRepository(pool.connection)
     conversations = ConversationRepository(pool.connection)
+    coverage = CoverageCache(records.get_coverage)
     registry = ConfigRegistry(ConfigRepository(pool.connection), settings.config_dir, settings.active_config)
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
@@ -97,7 +99,7 @@ def build_resources(settings: Settings) -> Resources:
             prompts=prompts,
             config=registry.active,
             count_records=chunks.count_allowed_records,
-            coverage=CoverageCache(records.get_coverage).get,
+            coverage=coverage.get,
             translator=QuestionTranslator(llm, prompts),
             rewriter=FollowUpRewriter(llm, prompts),
             conversations=conversations,
@@ -118,6 +120,7 @@ def build_resources(settings: Settings) -> Resources:
         ),
         "conversations": ConversationsService(conversations, records, chunks),
         "configs": registry,
+        "records": RecordsService(records, coverage.get),
         "retention": RetentionRepository(pool.connection),
         "feedback": FeedbackService(
             FeedbackRepository(pool.connection),
@@ -152,6 +155,10 @@ def get_config_registry(app: FastAPI) -> ConfigRegistry:
 
 def get_feedback_service(app: FastAPI) -> FeedbackService:
     return cast(FeedbackService, get_service(app, "feedback"))
+
+
+def get_records_service(app: FastAPI) -> RecordsService:
+    return cast(RecordsService, get_service(app, "records"))
 
 
 def get_admin_auth(app: FastAPI) -> AdminAuth:
