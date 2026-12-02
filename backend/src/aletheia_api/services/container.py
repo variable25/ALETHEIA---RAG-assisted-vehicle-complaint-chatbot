@@ -14,10 +14,12 @@ from fastapi import FastAPI
 from aletheia_api.generation.answer import AnswerGenerator
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import CoverageCache
+from aletheia_api.generation.rewrite import FollowUpRewriter
 from aletheia_api.generation.translate import QuestionTranslator
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
+from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
@@ -47,6 +49,8 @@ def build_chat_service(settings: Settings) -> tuple[ChatService, Any]:
         count_records=chunks.count_allowed_records,
         coverage=CoverageCache(records.get_coverage).get,
         translator=QuestionTranslator(llm, prompts),
+        rewriter=FollowUpRewriter(llm, prompts),
+        conversations=ConversationRepository(pool.connection),
     )
     return service, pool
 

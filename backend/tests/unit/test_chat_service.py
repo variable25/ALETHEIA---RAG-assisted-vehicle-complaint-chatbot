@@ -19,14 +19,17 @@ from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.context import PromptSource
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text
+from aletheia_api.generation.rewrite import Rewrite
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.translate import Translation
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.settings import Settings
+from aletheia_api.repositories.conversation_repo import StoredMessage, Turn
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
+    RetrievalError,
     RetrievalSettings,
     ScoredChunk,
 )
@@ -921,3 +924,303 @@ async def test_FR_LANG_02_german_refusal_is_in_german_with_german_suggestions() 
     no_sources = data(events, "sources")["no_sources"]
     assert no_sources["suggestions"][0].startswith("Gibt es Rückrufe")
     assert "nicht beantworten" in next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+
+
+# --- FR-RET-05: follow-ups and conversation storage ---------------------------------------------
+
+
+class FakeConversations:
+    def __init__(self, turns: list[Turn] | None = None, owned: bool = True, fail: bool = False) -> None:
+        self.turns = turns or []
+        self.owned = owned
+        self.fail = fail
+        self.saved: list[tuple[StoredMessage, str, str | None]] = []
+        self.history_calls: list[tuple[uuid.UUID, str, int]] = []
+
+    def owns(self, conversation_id: uuid.UUID, session_id: str) -> bool:
+        return self.owned
+
+    def recent_turns(self, conversation_id: uuid.UUID, session_id: str, limit: int) -> list[Turn]:
+        self.history_calls.append((conversation_id, session_id, limit))
+        if self.fail:
+            raise RetrievalError("db down")
+        return self.turns
+
+    def save_message(self, message: StoredMessage, session_id: str, title: str | None = None) -> None:
+        if self.fail:
+            raise RetrievalError("db down")
+        self.saved.append((message, session_id, title))
+
+
+class FakeRewriter:
+    def __init__(self, result: Rewrite | None) -> None:
+        self.result = result
+        self.calls: list[tuple[list[Turn], str, str]] = []
+
+    async def rewrite(self, turns: list[Turn], question: str, version: str) -> Rewrite | None:
+        self.calls.append((turns, question, version))
+        return self.result
+
+
+TESLA_TURN = Turn("Tesla Model 3 seat belt recalls", "Recall 23V123000 [1].", "en")
+EXISTING = uuid.uuid4()
+
+
+def conversational(
+    conversations: FakeConversations, rewriter: FakeRewriter | None = None, **rig_kwargs: Any
+) -> Rig:
+    rig = Rig(**rig_kwargs)
+    rig.service._conversations = conversations  # pyright: ignore[reportPrivateUsage]
+    rig.service._rewriter = rewriter  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+async def run_in(rig: Rig, session: str = "sess-A", **request: Any) -> list[SseEvent]:
+    body = ChatRequest(**{"question": "and for 2022?", **request})
+    return [event async for event in rig.service.stream(body, "trace-1", session)]
+
+
+async def test_FR_RET_05_ac1_follow_up_is_rewritten_and_retrieval_uses_the_standalone_question() -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    rewriter = FakeRewriter(
+        Rewrite("Tesla Model 3 seat belt recalls for model year 2022", 90, 15, Decimal("0.0004"))
+    )
+    rig = conversational(conversations, rewriter)
+
+    events = await run_in(rig, conversation_id=str(EXISTING))
+
+    assert rewriter.calls == [([TESLA_TURN], "and for 2022?", "v1")]
+    assert rig.retriever.calls[0][0] == "Tesla Model 3 seat belt recalls for model year 2022"
+    assert rig.generator.calls[0]["question"] == "Tesla Model 3 seat belt recalls for model year 2022"
+    meta = data(events, "meta")
+    assert meta["rewritten_question"] == "Tesla Model 3 seat belt recalls for model year 2022"
+    assert meta["conversation_id"] == str(EXISTING)
+
+
+async def test_FR_RET_05_history_is_the_last_three_turns_of_this_session_and_conversation() -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    await run_in(
+        conversational(conversations, FakeRewriter(None)), session="sess-B", conversation_id=str(EXISTING)
+    )
+    assert conversations.history_calls == [(EXISTING, "sess-B", 3)]
+
+
+async def test_FR_RET_05_ac2_first_question_makes_no_history_lookup_and_no_rewrite_call() -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    rewriter = FakeRewriter(Rewrite("x", 1, 1, Decimal(0)))
+    rig = conversational(conversations, rewriter)
+
+    events = await run_in(rig, question="Are there brake recalls for the Ford F-150?")  # no conversation_id
+
+    assert rewriter.calls == [] and conversations.history_calls == []
+    assert data(events, "meta")["rewritten_question"] is None
+    assert rig.retriever.calls[0][0] == "Are there brake recalls for the Ford F-150?"
+
+
+async def test_FR_RET_05_conversation_without_history_makes_no_rewrite_call() -> None:
+    rewriter = FakeRewriter(Rewrite("x", 1, 1, Decimal(0)))
+    await run_in(conversational(FakeConversations([]), rewriter), conversation_id=str(EXISTING))
+    assert rewriter.calls == []
+
+
+async def test_FR_RET_05_failed_rewrite_uses_the_original_question() -> None:
+    rig = conversational(FakeConversations([TESLA_TURN]), FakeRewriter(None))
+    events = await run_in(rig, conversation_id=str(EXISTING))
+    assert rig.retriever.calls[0][0] == "and for 2022?"
+    assert data(events, "meta")["rewritten_question"] is None
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_RET_05_rewrite_tokens_and_cost_are_counted_in_the_usage() -> None:
+    rewriter = FakeRewriter(Rewrite("Tesla recalls for 2022", 90, 15, Decimal("0.0004")))
+    events = await run_in(
+        conversational(FakeConversations([TESLA_TURN]), rewriter), conversation_id=str(EXISTING)
+    )
+    assert data(events, "done")["usage"] == {"input_tokens": 190, "output_tokens": 35, "cost_eur": 0.0024}
+
+
+async def test_FR_RET_05_filters_matching_nothing_stop_before_the_rewrite_call() -> None:
+    rewriter = FakeRewriter(Rewrite("x", 1, 1, Decimal(0)))
+    rig = conversational(FakeConversations([TESLA_TURN]), rewriter, retrieved=NoMatchingRecordsError("none"))
+    events = await run_in(rig, conversation_id=str(EXISTING), filters={"make": "NOPE"})
+    assert names(events) == ["meta", "error"]
+    assert rewriter.calls == []
+
+
+async def test_FR_RET_05_small_talk_in_a_conversation_is_not_rewritten() -> None:
+    rewriter = FakeRewriter(Rewrite("x", 1, 1, Decimal(0)))
+    events = await run_in(
+        conversational(FakeConversations([TESLA_TURN]), rewriter),
+        question="Thanks!",
+        conversation_id=str(EXISTING),
+    )
+    assert rewriter.calls == []
+    assert data(events, "done")["answer_type"] == "small_talk"
+
+
+async def test_FR_LANG_01_an_unclear_follow_up_keeps_the_language_of_the_previous_turn() -> None:
+    german = Turn("Gibt es Rückrufe für den Tesla Model 3?", "Ja [1].", "de")
+    events = await run_in(
+        conversational(FakeConversations([german]), FakeRewriter(None)),
+        question="und 2022?",
+        conversation_id=str(EXISTING),
+        ui_language="en",
+    )
+    assert data(events, "meta")["answer_language"] == "de"
+
+
+async def test_FR_RET_05_unreadable_history_means_the_question_is_treated_as_a_first_one() -> None:
+    rewriter = FakeRewriter(Rewrite("x", 1, 1, Decimal(0)))
+    rig = conversational(FakeConversations([TESLA_TURN], fail=True), rewriter)
+    events = await run_in(rig, conversation_id=str(EXISTING))
+    assert rewriter.calls == []
+    assert data(events, "done")["answer_type"] == "answer"  # storing fails too, the answer still arrives
+
+
+# --- storing messages -------------------------------------------------------------------------
+
+
+async def test_FR_UI_07_a_new_conversation_stores_the_question_with_a_title_and_then_the_answer() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None)
+    events = await run_in(rig, session="sess-A", question="Are there brake recalls for the Ford F-150?")
+
+    (user, user_session, title), (assistant, assistant_session, assistant_title) = conversations.saved
+    meta = data(events, "meta")
+    assert (user.role, user.text, user_session, title) == (
+        "user",
+        "Are there brake recalls for the Ford F-150?",
+        "sess-A",
+        "Are there brake recalls for the Ford F-150?",
+    )
+    assert str(user.conversation_id) == meta["conversation_id"]
+    assert (assistant.role, assistant.answer_type, assistant_session, assistant_title) == (
+        "assistant",
+        "answer",
+        "sess-A",
+        None,
+    )
+    assert str(assistant.id) == meta["message_id"]
+    assert assistant.text == "Brakes may fail [2]. See the recall [2]."
+    assert assistant.citations[0]["record_id"] == "recall:R2"
+    assert (assistant.language, assistant.trace_id) == ("en", "trace-1")
+
+
+async def test_FR_RET_05_the_user_message_keeps_the_rewritten_question_and_filters() -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    rewriter = FakeRewriter(Rewrite("Tesla recalls for 2022", 1, 1, Decimal(0)))
+    await run_in(
+        conversational(conversations, rewriter), conversation_id=str(EXISTING), filters={"make": "tesla"}
+    )
+    user, _, title = conversations.saved[0]
+    assert user.rewritten_question == "Tesla recalls for 2022"
+    assert user.text == "and for 2022?"  # the user's own words stay the message
+    assert user.filters == {"make": "TESLA"}
+    assert title is None  # the conversation exists already
+
+
+async def test_FR_GEN_09_small_talk_is_stored_as_small_talk_without_citations() -> None:
+    conversations = FakeConversations()
+    await run_in(conversational(conversations, None), question="Hi, my name is Lena")
+    assistant = conversations.saved[1][0]
+    assert (assistant.answer_type, assistant.citations) == ("small_talk", [])
+
+
+async def test_FR_GEN_04_refusal_is_stored_as_refusal() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None, rank=ranked([], refuse=True, reason="below_threshold"))
+    await run_in(rig, question="What is the weather on Mars?")
+    assistant = conversations.saved[1][0]
+    assert (assistant.answer_type, assistant.citations) == ("refusal", [])
+
+
+async def test_FR_GEN_05_an_error_is_stored_with_answer_type_error() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None, retrieved=NoMatchingRecordsError("none"))
+    await run_in(rig, question="Brakes?", filters={"make": "NOPE"})
+    assistant = conversations.saved[1][0]
+    assert assistant.answer_type == "error"
+    assert "No records match" in assistant.text
+
+
+async def test_FR_GEN_05_rerank_fallback_flag_is_stored() -> None:
+    conversations = FakeConversations()
+    rig = conversational(
+        conversations, None, rank=ranked([chunk(1), chunk(2)], rerank_fallback=True, reranked=False)
+    )
+    await run_in(rig, question="Brakes?")
+    assert conversations.saved[1][0].flags == ["rerank_fallback"]
+
+
+async def test_FR_UI_07_the_answer_is_stored_before_the_last_event_reaches_the_client() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None)
+    stream = rig.service.stream(ChatRequest(question="Brakes?"), "t", "sess-A")
+    seen: list[str] = []
+    async for event in stream:
+        seen.append(event.event)
+        if event.event == "done":
+            assert len(conversations.saved) == 2  # user and assistant are in the store already
+            break
+    await stream.aclose()
+    assert seen[-1] == "done"
+
+
+async def test_FR_GEN_05_a_stopped_answer_stores_only_the_question() -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None)
+    stream = rig.service.stream(ChatRequest(question="Brakes?"), "t", "sess-A")
+    assert (await anext(stream)).event == "meta"
+    assert (await anext(stream)).event == "token"
+    await stream.aclose()  # Stop
+    assert [m.role for m, _, _ in conversations.saved] == ["user"]
+
+
+async def test_FR_UI_07_a_storage_failure_never_breaks_the_answer() -> None:
+    events = await run_in(conversational(FakeConversations(fail=True), None), question="Brakes?")
+    assert names(events)[-1] == "done"
+
+
+async def test_NFR_PRIV_01_ensure_conversation_follows_ownership() -> None:
+    assert await conversational(FakeConversations(owned=True), None).service.ensure_conversation(
+        EXISTING, "s"
+    )
+    assert not await conversational(FakeConversations(owned=False), None).service.ensure_conversation(
+        EXISTING, "s"
+    )
+    assert await Rig().service.ensure_conversation(EXISTING, "s")  # nothing stored: nothing to protect
+
+
+# --- HTTP: session cookie and conversation ownership --------------------------------------------
+
+
+async def test_NFR_PRIV_01_first_request_sets_an_http_only_session_cookie_and_passes_it_on(
+    make_client: Callable[[Rig], httpx.AsyncClient],
+) -> None:
+    conversations = FakeConversations()
+    rig = conversational(conversations, None)
+    async with make_client(rig) as client:
+        first = await client.post("/v1/chat", json={"question": "Brakes?"})
+        cookie = first.headers["set-cookie"]
+        sid = cookie.split(";")[0].split("=", 1)[1]
+        second = await client.post(
+            "/v1/chat", json={"question": "Brakes again?"}, headers={"cookie": f"aletheia_sid={sid}"}
+        )
+
+    assert "HttpOnly" in cookie and "SameSite=lax" in cookie
+    assert "set-cookie" not in second.headers  # an existing session is not reissued
+    assert {session for _, session, _ in conversations.saved[:2]} == {sid}
+    assert {session for _, session, _ in conversations.saved[2:]} == {sid}
+
+
+async def test_NFR_PRIV_01_someone_elses_conversation_is_a_404_before_any_stream(
+    make_client: Callable[[Rig], httpx.AsyncClient],
+) -> None:
+    rig = conversational(FakeConversations(owned=False), None)
+    async with make_client(rig) as client:
+        response = await client.post(
+            "/v1/chat", json={"question": "Brakes?", "conversation_id": str(EXISTING)}
+        )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+    assert rig.retriever.calls == []

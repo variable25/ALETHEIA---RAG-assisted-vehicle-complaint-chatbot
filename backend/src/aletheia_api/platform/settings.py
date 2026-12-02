@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     config_dir: str = "model/configs"
     prompts_dir: str = "model/prompts"
     session_secret: SecretStr = SecretStr("")
+    # NFR-PRIV-01: the session cookie is Secure. Browsers accept it on http://localhost too.
+    session_cookie_secure: bool = True
 
     def database_dsn(self, **extra: str | int) -> str:
         """libpq-style conninfo for the ``aletheia_api`` role.

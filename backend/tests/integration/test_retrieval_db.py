@@ -26,6 +26,7 @@ import psycopg
 import pytest
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
+from aletheia_api.repositories.conversation_repo import ConversationRepository, StoredMessage
 from aletheia_api.repositories.db import create_pool
 from aletheia_api.repositories.record_repo import RecordRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
@@ -510,3 +511,149 @@ def test_FR_GEN_04_coverage_has_model_year_range_and_last_successful_load(corpus
     assert coverage.year_min is not None and coverage.year_min <= 2018
     assert coverage.year_max is not None and coverage.year_max >= 2026
     assert coverage.last_loaded is not None  # the fixture run is a finished, successful run
+
+
+# --- BE-07: conversations and messages ---------------------------------------------------------
+
+
+def _msg(
+    conversation: uuid.UUID, role: str, text: str, answer_type: str | None = None, **extra: Any
+) -> StoredMessage:
+    return StoredMessage(
+        id=uuid.uuid4(),
+        conversation_id=conversation,
+        role=role,
+        text=text,
+        answer_type=answer_type if role == "assistant" else None,
+        **extra,
+    )
+
+
+def _stamp(
+    repo: ConversationRepository, message: StoredMessage, session: str, title: str | None = None
+) -> None:
+    """Save a message and give it a real clock time (``now()`` is frozen inside the test transaction)."""
+    repo.save_message(message, session, title=title)
+    with repo._connect() as conn:  # pyright: ignore[reportPrivateUsage]
+        conn.execute("UPDATE messages SET created_at = clock_timestamp() WHERE id = %s", (message.id,))
+        conn.execute("SELECT pg_sleep(0.002)")
+
+
+def _exchange(
+    repo: ConversationRepository,
+    conversation: uuid.UUID,
+    session: str,
+    question: str,
+    answer: str,
+    answer_type: str = "answer",
+    first: bool = False,
+) -> None:
+    _stamp(repo, _msg(conversation, "user", question, language="en"), session, question if first else None)
+    _stamp(repo, _msg(conversation, "assistant", answer, answer_type, language="en"), session)
+
+
+def test_FR_RET_05_turns_are_returned_oldest_first_and_limited_to_the_last_three(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    for i in range(1, 6):
+        _exchange(repo, conversation, session, f"question {i}", f"answer {i}", first=i == 1)
+
+    turns = repo.recent_turns(conversation, session, 3)
+
+    assert [t.question for t in turns] == ["question 3", "question 4", "question 5"]
+    assert [t.answer for t in turns] == ["answer 3", "answer 4", "answer 5"]
+    assert turns[0].language == "en"
+
+
+def test_FR_RET_05_small_talk_and_error_turns_are_not_history(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _exchange(repo, conversation, session, "Tesla Model 3 seat belt recalls", "Recall X [1].", first=True)
+    _exchange(repo, conversation, session, "Hi", "Hello! I am Aletheia", "small_talk")
+    _exchange(repo, conversation, session, "broken", "Something went wrong", "error")
+    _exchange(repo, conversation, session, "obscure question", "I can't answer that", "refusal")
+
+    turns = repo.recent_turns(conversation, session, 3)
+
+    assert [t.question for t in turns] == ["Tesla Model 3 seat belt recalls", "obscure question"]
+
+
+def test_NFR_PRIV_01_another_session_sees_nothing_of_a_conversation(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    _exchange(repo, conversation, session, "my private question", "answer", first=True)
+
+    assert repo.owns(conversation, session) is True
+    assert repo.owns(conversation, "someone-else") is False
+    assert repo.owns(uuid.uuid4(), session) is False
+    assert repo.recent_turns(conversation, "someone-else", 3) == []
+
+
+def test_FR_UI_07_title_is_the_first_question_cut_to_60_characters(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    long_question = (
+        "Which recalls involved the seat belts of the Tesla Model 3 in 2022 and what was the remedy?"
+    )
+    repo.save_message(_msg(conversation, "user", long_question), session, title=long_question)
+    repo.save_message(_msg(conversation, "user", "second"), session)  # no title: conversation exists already
+
+    row = corpus.conn.execute("SELECT title FROM conversations WHERE id = %s", (conversation,)).fetchone()
+    assert row is not None
+    assert len(row[0]) <= 60 and row[0].endswith("…")
+    assert row[0].startswith("Which recalls involved the seat belts")
+
+
+def test_FR_RET_05_message_columns_are_stored(corpus: Corpus) -> None:
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+    chunk_id = str(uuid.uuid4())
+    repo.save_message(
+        _msg(
+            conversation,
+            "user",
+            "and for 2022?",
+            language="en",
+            rewritten_question="Tesla Model 3 seat belt recalls for 2022",
+            filters={"make": "TESLA"},
+        ),
+        session,
+        title="and for 2022?",
+    )
+    assistant = _msg(
+        conversation,
+        "assistant",
+        "Answer [1].",
+        "answer",
+        language="en",
+        citations=[{"n": 1, "record_id": "recall:X", "chunk_id": chunk_id, "offsets": [0, 5]}],
+        flags=["rerank_fallback"],
+        trace_id="trace-9",
+    )
+    repo.save_message(assistant, session)
+
+    user_row = corpus.conn.execute(
+        "SELECT rewritten_question, filters FROM messages WHERE conversation_id = %s AND role = 'user'",
+        (conversation,),
+    ).fetchone()
+    assistant_row = corpus.conn.execute(
+        "SELECT answer_type::text, citations, flags, trace_id FROM messages WHERE id = %s", (assistant.id,)
+    ).fetchone()
+    assert user_row == ("Tesla Model 3 seat belt recalls for 2022", {"make": "TESLA"})
+    assert assistant_row is not None
+    assert (
+        assistant_row[0] == "answer"
+        and assistant_row[2] == ["rerank_fallback"]
+        and assistant_row[3] == "trace-9"
+    )
+    assert assistant_row[1][0]["record_id"] == "recall:X"
+
+
+def test_NFR_SEC_03_api_role_may_write_conversations_and_messages(corpus: Corpus) -> None:
+    corpus.conn.execute("SET LOCAL ROLE aletheia_api")  # rolled back with the test transaction
+    repo = ConversationRepository(locked(corpus.conn))
+    conversation, session = uuid.uuid4(), f"sess-{corpus.suffix}"
+
+    _exchange(repo, conversation, session, "question", "answer", first=True)
+
+    assert [t.answer for t in repo.recent_turns(conversation, session, 3)] == ["answer"]
