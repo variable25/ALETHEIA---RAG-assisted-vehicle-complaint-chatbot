@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -73,9 +74,63 @@ async def check_llm() -> CheckResult:
     return CheckResult(CheckStatus.SKIPPED)
 
 
-def default_checks(settings: Settings) -> dict[str, ReadinessCheck]:
+READINESS_CACHE_TTL_SECONDS = 1.5
+
+
+class SharedCheck:
+    """Wrap a check so concurrent callers share ONE in-flight run and its result is cached briefly.
+
+    /v1/ready is unauthenticated: without this, a flood of calls would start one worker thread
+    (database check) per request and could exhaust the thread pool. A failure is cached for the
+    same short ``ttl``, so it is never hidden for longer than that. ``ttl`` and ``clock`` are
+    injectable so tests stay fast (``ttl=0`` disables caching but still shares in-flight runs).
+    """
+
+    def __init__(
+        self,
+        check: ReadinessCheck,
+        ttl: float = READINESS_CACHE_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._check = check
+        self._ttl = ttl
+        self._clock = clock
+        self._task: asyncio.Task[CheckResult] | None = None
+        self._outcome: CheckResult | BaseException | None = None
+        self._finished_at = 0.0
+
+    async def _run(self) -> CheckResult:
+        return await self._check()
+
+    def _record(self, task: asyncio.Task[CheckResult]) -> None:
+        self._task = None
+        self._finished_at = self._clock()
+        if task.cancelled():
+            self._outcome = None
+        else:
+            self._outcome = task.exception() or task.result()
+
+    async def __call__(self) -> CheckResult:
+        if self._outcome is not None and self._clock() - self._finished_at < self._ttl:
+            return self._resolve(self._outcome)
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+            self._task.add_done_callback(self._record)
+        # shield: one caller timing out or being cancelled must not cancel the shared run.
+        return await asyncio.shield(self._task)
+
+    @staticmethod
+    def _resolve(outcome: CheckResult | BaseException) -> CheckResult:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def default_checks(
+    settings: Settings, cache_ttl: float = READINESS_CACHE_TTL_SECONDS
+) -> dict[str, ReadinessCheck]:
     return {
-        "database": make_database_check(settings),
+        "database": SharedCheck(make_database_check(settings), ttl=cache_ttl),
         "config": check_config,
         "llm": check_llm,
     }
@@ -95,14 +150,19 @@ async def run_checks(
 ) -> dict[str, CheckResult]:
     """Run all checks concurrently. Any check still running when the budget ends counts as failed."""
     tasks = {name: asyncio.create_task(_run_one(name, check)) for name, check in checks.items()}
-    if tasks:
-        await asyncio.wait(tasks.values(), timeout=budget_seconds)
+    try:
+        if tasks:
+            await asyncio.wait(tasks.values(), timeout=budget_seconds)
+    finally:
+        # Also runs when the request itself is cancelled (client disconnect): leave no orphan tasks.
+        for task in tasks.values():
+            if not task.done():
+                task.cancel()
     results: dict[str, CheckResult] = {}
     for name, task in tasks.items():
-        if task.done():
+        if task.done() and not task.cancelled():
             results[name] = task.result()
         else:
-            task.cancel()
             logger.warning("readiness_check_failed", extra={"check": name, "reason": "timeout"})
             results[name] = CheckResult(CheckStatus.FAILED)
     return results

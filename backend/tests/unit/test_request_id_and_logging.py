@@ -12,7 +12,7 @@ from aletheia_api.platform.request_id import trace_id_var
 from fastapi import FastAPI
 
 
-async def test_request_id_echoed_and_generated(client: httpx.AsyncClient) -> None:
+async def test_FR_OBS_03_request_id_echoed_and_generated(client: httpx.AsyncClient) -> None:
     echoed = await client.get("/v1/health", headers={"X-Request-ID": "web-req_1.2"})
     assert echoed.headers["x-request-id"] == "web-req_1.2"
 
@@ -24,14 +24,14 @@ async def test_request_id_echoed_and_generated(client: httpx.AsyncClient) -> Non
 
 
 @pytest.mark.parametrize("bad", ["has space", "semi;colon", "x" * 65, "new\tline", "ümlaut", "a/b"])
-async def test_request_id_invalid_incoming_replaced(client: httpx.AsyncClient, bad: str) -> None:
+async def test_FR_OBS_03_request_id_invalid_incoming_replaced(client: httpx.AsyncClient, bad: str) -> None:
     response = await client.get("/v1/health", headers={"X-Request-ID": bad.encode("latin-1", "ignore")})
     returned = response.headers["x-request-id"]
     assert returned != bad
     assert re.fullmatch(r"[0-9a-f]{32}", returned)
 
 
-async def test_request_id_on_error_responses(client: httpx.AsyncClient) -> None:
+async def test_FR_OBS_03_request_id_on_error_responses(client: httpx.AsyncClient) -> None:
     for path in ("/v1/nope", "/v1/health"):
         response = await client.get(path, headers={"X-Request-ID": "keep-me"})
         assert response.headers["x-request-id"] == "keep-me"
