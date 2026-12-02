@@ -1,0 +1,86 @@
+{
+  "version": "v1",
+  "other_value": "Other",
+  "values": [
+    "Airbags",
+    "Seat belts & seats",
+    "Child seats",
+    "Brakes",
+    "Steering",
+    "Suspension",
+    "Tires & wheels",
+    "Engine & cooling",
+    "Fuel system",
+    "Powertrain & transmission",
+    "Electrical system",
+    "EV & hybrid propulsion",
+    "Driver assistance & stability",
+    "Back-over prevention",
+    "Speed control & accelerator",
+    "Visibility",
+    "Exterior lighting",
+    "Structure & body",
+    "Latches & locks"
+  ],
+  "rules": [
+    {"prefix": "AIR BAGS", "value": "Airbags"},
+    {"prefix": "OCCUPANT CLASSIFICATION SYSTEM", "value": "Airbags"},
+
+    {"prefix": "SEAT BELTS", "value": "Seat belts & seats"},
+    {"prefix": "SEATS", "value": "Seat belts & seats"},
+    {"prefix": "CHILD SEAT", "value": "Child seats"},
+
+    {"prefix": "SERVICE BRAKES", "value": "Brakes"},
+    {"prefix": "SERVICE BRAKES, HYDRAULIC", "value": "Brakes"},
+    {"prefix": "SERVICE BRAKES, AIR", "value": "Brakes"},
+    {"prefix": "SERVICE BRAKES, ELECTRIC", "value": "Brakes"},
+    {"prefix": "PARKING BRAKE", "value": "Brakes"},
+
+    {"prefix": "STEERING", "value": "Steering"},
+    {"prefix": "SUSPENSION", "value": "Suspension"},
+    {"prefix": "TIRES", "value": "Tires & wheels"},
+    {"prefix": "WHEELS", "value": "Tires & wheels"},
+
+    {"prefix": "ENGINE", "value": "Engine & cooling"},
+    {"prefix": "ENGINE AND ENGINE COOLING", "value": "Engine & cooling"},
+
+    {"prefix": "FUEL SYSTEM", "value": "Fuel system"},
+    {"prefix": "FUEL SYSTEM, GASOLINE", "value": "Fuel system"},
+    {"prefix": "FUEL SYSTEM, DIESEL", "value": "Fuel system"},
+    {"prefix": "FUEL SYSTEM, OTHER", "value": "Fuel system"},
+    {"prefix": "FUEL/PROPULSION SYSTEM", "value": "Fuel system"},
+
+    {"prefix": "POWER TRAIN", "value": "Powertrain & transmission"},
+
+    {"prefix": "ELECTRICAL SYSTEM", "value": "Electrical system"},
+    {"prefix": "COMMUNICATIONS", "value": "Electrical system"},
+
+    {"prefix": "HYBRID PROPULSION SYSTEM", "value": "EV & hybrid propulsion"},
+    {"prefix": "ELECTRICAL SYSTEM:PROPULSION SYSTEM", "value": "EV & hybrid propulsion"},
+    {"prefix": "ELECTRICAL SYSTEM:PROPULSION SYSTEM / HYBRID PROPULSION SYSTEM", "value": "EV & hybrid propulsion"},
+    {"prefix": "ELECTRICAL SYSTEM:HIGH VOLTAGE", "value": "EV & hybrid propulsion"},
+
+    {"prefix": "FORWARD COLLISION AVOIDANCE", "value": "Driver assistance & stability"},
+    {"prefix": "LANE DEPARTURE", "value": "Driver assistance & stability"},
+    {"prefix": "ELECTRONIC STABILITY CONTROL", "value": "Driver assistance & stability"},
+    {"prefix": "ELECTRONIC STABILITY CONTROL (ESC)", "value": "Driver assistance & stability"},
+    {"prefix": "TRACTION CONTROL SYSTEM", "value": "Driver assistance & stability"},
+
+    {"prefix": "BACK OVER PREVENTION", "value": "Back-over prevention"},
+
+    {"prefix": "VEHICLE SPEED CONTROL", "value": "Speed control & accelerator"},
+    {"prefix": "ACCELERATOR PEDALS", "value": "Speed control & accelerator"},
+
+    {"prefix": "VISIBILITY", "value": "Visibility"},
+    {"prefix": "EXTERIOR LIGHTING", "value": "Exterior lighting"},
+    {"prefix": "LIGHTING", "value": "Exterior lighting"},
+
+    {"prefix": "STRUCTURE", "value": "Structure & body"},
+    {"prefix": "LATCHES/LOCKS/LINKAGES", "value": "Latches & locks"},
+    {"prefix": "LATCHES", "value": "Latches & locks"},
+
+    {"prefix": "EQUIPMENT", "value": "Other"},
+    {"prefix": "TRAILER HITCHES", "value": "Other"},
+    {"prefix": "UNKNOWN OR OTHER", "value": "Other"}
+  ]
+}
