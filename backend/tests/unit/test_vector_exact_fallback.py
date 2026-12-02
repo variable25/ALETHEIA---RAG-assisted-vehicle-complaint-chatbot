@@ -62,7 +62,7 @@ def test_FR_RET_01_index_that_misses_rows_is_completed_by_an_exact_scan() -> Non
     assert "+ 0" not in conn.executed[1]  # the first search uses the index ordering
     assert "(e.vector <=> %(qvec)s::halfvec(1024)) + 0" in conn.executed[2]
     assert "MATERIALIZED" in conn.executed[2]
-    assert "allowed" in conn.executed[2]  # the exact scan keeps the filter
+    assert "AND EXISTS (" in conn.executed[2]  # the exact scan keeps the filter
 
 
 def test_FR_RET_01_full_index_result_needs_no_second_search() -> None:
@@ -80,4 +80,4 @@ def test_FR_RET_01_few_rows_that_the_exact_scan_confirms_are_kept() -> None:
 def test_FR_RET_01_exact_scan_also_works_without_filters() -> None:
     conn = Connection(indexed=[], exact=[row(4)])
     assert [i.int for i in search(conn, filters=Filters())] == [4]
-    assert "allowed" not in conn.executed[2]
+    assert "AND EXISTS (" not in conn.executed[2]

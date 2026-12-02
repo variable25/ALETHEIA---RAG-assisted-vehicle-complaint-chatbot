@@ -50,7 +50,8 @@ from aletheia_api.generation.context import PromptSource, number_sources
 from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
-from aletheia_api.generation.router import classify
+from aletheia_api.generation.rewrite import Rewrite
+from aletheia_api.generation.router import Route, classify
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.translate import Translation
 from aletheia_api.generation.validation import (
@@ -60,10 +61,12 @@ from aletheia_api.generation.validation import (
     strip_no_answer_marker,
 )
 from aletheia_api.platform.pipeline_config import PipelineConfig
+from aletheia_api.repositories.conversation_repo import StoredMessage, Turn
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
+    RetrievalError,
     RetrievalSettings,
     ScoredChunk,
 )
@@ -73,12 +76,14 @@ logger = logging.getLogger(__name__)
 
 EXCERPT_CHARS = 160
 
+HISTORY_TURNS = 3  # FR-RET-05: up to the last 3 turns
 MAX_NEAREST = 3  # cards under "Nearest records, not relevant enough"
 
 ERROR_MESSAGES: dict[str, str] = {
     "no_matching_records": "No records match these filters. Change or clear the filters and try again.",
     "llm_timeout": "The answer took too long. Please try again.",
     "llm_unavailable": "The language model is not available right now. Please try again in a moment.",
+    "spend_cap_reached": "The daily limit for answers has been reached. Please try again tomorrow.",
     "internal_error": "Something went wrong on our side. Please try again.",
 }
 
@@ -99,6 +104,24 @@ class Retriever(Protocol):
 
 class Translator(Protocol):
     async def translate(self, question: str, version: str) -> Translation | None: ...
+
+
+class Rewriter(Protocol):
+    async def rewrite(self, turns: list[Turn], question: str, version: str) -> Rewrite | None: ...
+
+
+class ConversationStore(Protocol):
+    def owns(self, conversation_id: uuid.UUID, session_id: str) -> bool: ...
+
+    def recent_turns(self, conversation_id: uuid.UUID, session_id: str, limit: int) -> list[Turn]: ...
+
+    def save_message(self, message: StoredMessage, session_id: str, title: str | None = None) -> None: ...
+
+
+class SpendControl(Protocol):
+    def exhausted(self) -> bool: ...
+
+    def record(self, cost_eur: Decimal) -> None: ...
 
 
 class Ranker(Protocol):
@@ -124,6 +147,11 @@ class Generator(Protocol):
 
 
 @dataclass(slots=True)
+class SpendCapReachedError(Exception):
+    """The daily spending cap is reached (NFR-SEC-08)."""
+
+
+@dataclass(slots=True)
 class _Usage:
     """Token usage and cost added up over all attempts of one answer."""
 
@@ -132,9 +160,12 @@ class _Usage:
     cost_eur: Decimal = Decimal(0)
 
     def add(self, finished: Finished) -> None:
-        self.input_tokens += finished.input_tokens
-        self.output_tokens += finished.output_tokens
-        self.cost_eur += finished.cost_eur
+        self.add_counts(finished.input_tokens, finished.output_tokens, finished.cost_eur)
+
+    def add_counts(self, input_tokens: int, output_tokens: int, cost_eur: Decimal) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+        self.cost_eur += cost_eur
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +224,9 @@ class ChatService:
         count_records: Callable[[Filters], int],
         coverage: Callable[[], CoverageInfo | None] = _no_coverage,
         translator: Translator | None = None,
+        rewriter: Rewriter | None = None,
+        conversations: ConversationStore | None = None,
+        spend: SpendControl | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -203,66 +237,235 @@ class ChatService:
         self._count_records = count_records
         self._coverage = coverage
         self._translator = translator
+        self._rewriter = rewriter
+        self._conversations = conversations
+        self._spend = spend
 
-    async def stream(self, request: ChatRequest, trace_id: str) -> AsyncGenerator[SseEvent, None]:
+    async def ensure_conversation(self, conversation_id: uuid.UUID, session_id: str) -> bool:
+        """True when the conversation may be used by this session (or nothing is stored at all)."""
+        if self._conversations is None:
+            return True
+        return await asyncio.to_thread(self._conversations.owns, conversation_id, session_id)
+
+    async def stream(
+        self, request: ChatRequest, trace_id: str, session_id: str = ""
+    ) -> AsyncGenerator[SseEvent, None]:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
-        cfg = self._config()  # fixed at the start: a later activation does not change a running answer
+        cfg = await asyncio.to_thread(
+            self._config
+        )  # fixed at the start: a later activation does not change a running answer
         filters = request.filters or Filters()
-        # FR-GEN-09: small talk is decided first, with no retrieval, no LLM call and no trace spans.
-        # The reply language is the one the words show; otherwise the UI language (BE-06 detects it properly).
+        conversation_id = request.conversation_id or uuid.uuid4()
+        message_id = uuid.uuid4()
+        is_new_conversation = request.conversation_id is None
+
+        # FR-RET-05: the last turns of this conversation, for follow-up questions only.
+        history = [] if is_new_conversation else await self._load_history(conversation_id, session_id)
+
+        # FR-GEN-09: small talk is decided first, with no retrieval and no LLM call.
         route = classify(request.question)
-        # FR-LANG-01: the question's own language; a mixed or unclear one follows the UI language.
+        # FR-LANG-01: the question's own language; an unclear one follows the previous turn, then the UI.
         ui_language: Language = request.ui_language or "en"
+        previous = history[-1].language if history else None
+        fallback: Language = "de" if previous == "de" else "en" if previous == "en" else ui_language
         language: Language = (route.language if route.category else None) or detect_language(
-            request.question, ui_language
+            request.question, fallback
+        )
+
+        usage = _Usage()
+        standalone = request.question
+        rewritten: str | None = None
+        early_error: SseEvent | None = None
+        if route.category is None:
+            try:
+                # NFR-SEC-08: once the day's cap is reached, no question costs anything more.
+                if self._spend is not None and await asyncio.to_thread(self._spend.exhausted):
+                    raise SpendCapReachedError
+                # UC-02 4a: filters that match nothing end here, before any LLM call (the rewrite included).
+                await self._retriever.ensure_matching_records(filters)
+                if history and self._rewriter is not None:
+                    rewrite = await self._rewriter.rewrite(
+                        history, request.question, cfg.prompt_versions.get("rewrite", "v1")
+                    )
+                    if rewrite is not None:
+                        rewritten = standalone = rewrite.text
+                        usage.add_counts(rewrite.input_tokens, rewrite.output_tokens, rewrite.cost_eur)
+            except Exception as exc:
+                early_error = self._map_error(exc, trace_id)
+
+        await self._persist(
+            StoredMessage(
+                id=uuid.uuid4(),
+                conversation_id=conversation_id,
+                role="user",
+                text=request.question,
+                language=language,
+                rewritten_question=rewritten,
+                filters=request.filters.model_dump(exclude_none=True) if request.filters else {},
+            ),
+            session_id,
+            title=request.question if is_new_conversation else None,
         )
         yield SseEvent(
             "meta",
             MetaEvent(
-                message_id=uuid.uuid4(),
-                conversation_id=request.conversation_id or uuid.uuid4(),
+                message_id=message_id,
+                conversation_id=conversation_id,
                 trace_id=trace_id,
                 answer_language=language,
+                rewritten_question=rewritten,
                 filters=request.filters,
             ),
         )
+
+        text_parts: list[str] = []
+        finished = False
+        events = self._events(route, early_error, standalone, filters, language, cfg, usage, trace_id)
+        try:
+            async with aclosing(events) as stream:
+                async for event in stream:
+                    if isinstance(event.data, TokenEvent):
+                        text_parts.append(event.data.text)
+                    elif isinstance(event.data, DoneEvent | ErrorEvent):
+                        # Stored before the last event goes out: leaving right after it loses nothing.
+                        finished = True
+                        await self._persist(
+                            self._assistant_message(
+                                event.data,
+                                "".join(text_parts),
+                                message_id,
+                                conversation_id,
+                                language,
+                                trace_id,
+                            ),
+                            session_id,
+                        )
+                    yield event
+        except (asyncio.CancelledError, GeneratorExit):
+            # Stop (FR-UI-03): what the user already saw stays in the conversation, marked "cancelled".
+            if text_parts and not finished:
+                partial = StoredMessage(
+                    id=message_id,
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    text="".join(text_parts),
+                    language=language,
+                    answer_type="answer",
+                    flags=["cancelled"],
+                    trace_id=trace_id,
+                )
+                await asyncio.shield(self._persist(partial, session_id))
+            raise
+        finally:
+            # NFR-SEC-08: every question that reached the model adds its cost (translation, rewrite and
+            # answer) to the day's total, whether it ended in an answer, a refusal, an error or a Stop.
+            if route.category is None and early_error is None and self._spend is not None:
+                await asyncio.shield(asyncio.to_thread(self._spend.record, usage.cost_eur))
+
+    # -- internals ------------------------------------------------------------------------------
+
+    async def _events(
+        self,
+        route: Route,
+        early_error: SseEvent | None,
+        question: str,
+        filters: Filters,
+        language: Language,
+        cfg: PipelineConfig,
+        usage: _Usage,
+        trace_id: str,
+    ) -> AsyncGenerator[SseEvent, None]:
         if route.category is not None:
             logger.info("chat_small_talk", extra={"trace_id": trace_id, "category": route.category})
             yield SseEvent("token", TokenEvent(text=small_talk_reply(route.category, language)))
             yield SseEvent("sources", SourcesEvent())
             yield SseEvent("done", DoneEvent(answer_type="small_talk"))
             return
+        if early_error is not None:
+            yield early_error
+            return
         try:
-            async with aclosing(self._answer(request.question, filters, language, cfg)) as events:
+            async with aclosing(self._answer(question, filters, language, cfg, usage)) as events:
                 async for event in events:
                     yield event
-        except NoMatchingRecordsError:
-            yield self._error("no_matching_records", trace_id)
-        except LLMTimeoutError:
-            logger.warning("chat_llm_timeout", extra={"trace_id": trace_id})
-            yield self._error("llm_timeout", trace_id)
-        except LLMError as exc:
-            logger.warning("chat_llm_error", extra={"trace_id": trace_id, "error": type(exc).__name__})
-            yield self._error("llm_unavailable", trace_id)
         except (asyncio.CancelledError, GeneratorExit):
             logger.info("chat_cancelled", extra={"trace_id": trace_id})  # trace flag "cancelled" (BE-03)
             raise
         except Exception as exc:
-            logger.exception("chat_failed", extra={"trace_id": trace_id, "error": type(exc).__name__})
-            yield self._error("internal_error", trace_id)
+            yield self._map_error(exc, trace_id)
 
-    # -- internals ------------------------------------------------------------------------------
+    def _map_error(self, exc: Exception, trace_id: str) -> SseEvent:
+        if isinstance(exc, SpendCapReachedError):
+            return self._error("spend_cap_reached", trace_id)
+        if isinstance(exc, NoMatchingRecordsError):
+            return self._error("no_matching_records", trace_id)
+        if isinstance(exc, LLMTimeoutError):
+            logger.warning("chat_llm_timeout", extra={"trace_id": trace_id})
+            return self._error("llm_timeout", trace_id)
+        if isinstance(exc, LLMError):
+            logger.warning("chat_llm_error", extra={"trace_id": trace_id, "error": type(exc).__name__})
+            return self._error("llm_unavailable", trace_id)
+        logger.error("chat_failed", exc_info=exc, extra={"trace_id": trace_id, "error": type(exc).__name__})
+        return self._error("internal_error", trace_id)
+
+    async def _load_history(self, conversation_id: uuid.UUID, session_id: str) -> list[Turn]:
+        if self._conversations is None:
+            return []
+        try:
+            return await asyncio.to_thread(
+                self._conversations.recent_turns, conversation_id, session_id, HISTORY_TURNS
+            )
+        except RetrievalError:
+            logger.warning("history_unavailable")  # the question is then treated as a first one
+            return []
+
+    async def _persist(self, message: StoredMessage, session_id: str, title: str | None = None) -> None:
+        """Store a message. A storage problem is logged and never fails the answer."""
+        if self._conversations is None:
+            return
+        try:
+            await asyncio.to_thread(self._conversations.save_message, message, session_id, title)
+        except RetrievalError:
+            logger.warning("conversation_save_failed", extra={"role": message.role})
+
+    @staticmethod
+    def _assistant_message(
+        final: BaseModel,
+        text: str,
+        message_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        language: Language,
+        trace_id: str,
+    ) -> StoredMessage:
+        if isinstance(final, DoneEvent):
+            return StoredMessage(
+                id=message_id,
+                conversation_id=conversation_id,
+                role="assistant",
+                text=text,
+                language=language,
+                citations=[c.model_dump(mode="json") for c in final.citations],
+                answer_type=final.answer_type,
+                flags=list(final.flags),
+                trace_id=trace_id,
+            )
+        return StoredMessage(
+            id=message_id,
+            conversation_id=conversation_id,
+            role="assistant",
+            text=final.message if isinstance(final, ErrorEvent) else "",
+            language=language,
+            answer_type="error",
+            trace_id=trace_id,
+        )
 
     @staticmethod
     def _error(code: ErrorCodeName, trace_id: str) -> SseEvent:
         return SseEvent("error", ErrorEvent(code=code, message=ERROR_MESSAGES[code], trace_id=trace_id))
 
     async def _answer(
-        self, question: str, filters: Filters, language: Language, cfg: PipelineConfig
+        self, question: str, filters: Filters, language: Language, cfg: PipelineConfig, usage: _Usage
     ) -> AsyncGenerator[SseEvent, None]:
-        # UC-02 4a: filters that match nothing end here, before the translation (an LLM call) and any search.
-        await self._retriever.ensure_matching_records(filters)
-        usage = _Usage()
         q_en: str | None = None
         if language == "de" and self._translator is not None:
             # FR-LANG-03: the full-text index is English; the vector search keeps the German question.
@@ -271,9 +474,7 @@ class ChatService:
             )
             if translation is not None:
                 q_en = translation.text
-                usage.input_tokens += translation.input_tokens
-                usage.output_tokens += translation.output_tokens
-                usage.cost_eur += translation.cost_eur
+                usage.add_counts(translation.input_tokens, translation.output_tokens, translation.cost_eur)
         candidates = await self._retriever.retrieve(question, q_en, filters, cfg.retrieval)
         ranked = await self._ranker.run(question, candidates, cfg.retrieval)
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []

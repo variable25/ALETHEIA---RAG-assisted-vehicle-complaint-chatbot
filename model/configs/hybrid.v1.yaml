@@ -28,5 +28,6 @@ similarity_threshold: 0.40    # without a reranker the best cosine similarity is
 prompt_versions:
   answer: v1
   translate: v1
+  rewrite: v1
 temperature: 0.2
 max_answer_tokens: 600

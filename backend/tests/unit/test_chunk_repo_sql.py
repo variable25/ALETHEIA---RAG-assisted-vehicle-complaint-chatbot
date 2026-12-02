@@ -127,18 +127,20 @@ def test_NFR_SEC_04_search_text_vector_and_settings_are_parameters() -> None:
     assert "1.0]" not in query_text
 
 
-def test_FR_RET_01_allowed_cte_is_inside_both_searches() -> None:
+def test_FR_RET_01_filter_is_inside_both_searches() -> None:
     repo, conn = make_repo()
     repo.vector_search(UNIT_VECTOR, Filters(make="FORD"), 50, "default-v1", "bge-m3")
     repo.fulltext_search("brake", Filters(make="FORD"), 50, "default-v1")
 
     vector_sql = conn.executed[1][0]
-    fts_sql = conn.executed[2][0]
-    for text in (vector_sql, fts_sql):
-        assert "allowed AS (" in text
-        assert "ch.record_id IN (SELECT record_id FROM allowed)" in text
-    # The filter is inside the HNSW candidate query (before LIMIT), not applied to its result.
-    assert vector_sql.index("IN (SELECT record_id FROM allowed)") < vector_sql.index("LIMIT")
+    fts_sql = conn.executed[3][0]  # [2] is the exact-scan fallback of the empty fake result
+    # D-33: the vector query uses a correlated EXISTS (so the HNSW index stays in use) and no allowed CTE.
+    assert "AND EXISTS (" in vector_sql and "v.record_id = ch.record_id" in vector_sql
+    assert "allowed" not in vector_sql
+    # The full-text query keeps the allowed set.
+    assert "allowed AS (" in fts_sql and "ch.record_id IN (SELECT record_id FROM allowed)" in fts_sql
+    # The filter is inside the candidate query (before LIMIT), not applied to its result.
+    assert vector_sql.index("AND EXISTS (") < vector_sql.index("LIMIT")
     assert fts_sql.index("IN (SELECT record_id FROM allowed)") < fts_sql.index("LIMIT")
 
 

@@ -1,66 +1,189 @@
-"""Builds the real ``ChatService`` (database pool, models, config) the first time it is needed.
+"""Builds the real services (database pool, models, config) the first time one of them is needed.
 
-Tests put their own service on ``app.state.chat_service``. In production nothing is built at import or
-at startup, so the app starts and ``/v1/health`` answers even when Postgres or Ollama are down.
+Tests put their own services in ``app.state.services`` (see ``create_app``). In production nothing is
+built at import or at startup, so the app starts and ``/v1/health`` answers even when Postgres or Ollama
+are down. One ``Resources`` bundle holds everything the services share: the connection pool, the repositories
+and the model client.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, cast
 
-from aletheia_model import BgeM3Embedder, LLMClient, OllamaChat
+from aletheia_model import (
+    BgeM3Embedder,
+    LangfuseTracer,
+    LLMClient,
+    MistralChat,
+    NoopTracer,
+    OllamaChat,
+)
+from aletheia_model.interfaces import Tracer
 from fastapi import FastAPI
 
 from aletheia_api.generation.answer import AnswerGenerator
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import CoverageCache
+from aletheia_api.generation.rewrite import FollowUpRewriter
 from aletheia_api.generation.translate import QuestionTranslator
+from aletheia_api.platform.admin_auth import AdminAuth
 from aletheia_api.platform.pipeline_config import load_pipeline_config
+from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
+from aletheia_api.platform.request_id import get_request_id, get_trace_id
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
+from aletheia_api.repositories.config_repo import ConfigRepository
+from aletheia_api.repositories.conversation_repo import ConversationRepository
 from aletheia_api.repositories.db import create_pool
+from aletheia_api.repositories.feedback_repo import FeedbackRepository
+from aletheia_api.repositories.ingestion_repo import IngestionRepository
+from aletheia_api.repositories.limits_repo import CostRepository, LoginAttemptRepository, RateLimitRepository
 from aletheia_api.repositories.record_repo import RecordRepository
+from aletheia_api.repositories.retention_repo import RetentionRepository
 from aletheia_api.retrieval.hybrid import HybridRetriever
 from aletheia_api.retrieval.rerank import RerankStage, create_reranker
 from aletheia_api.services.chat import ChatService
+from aletheia_api.services.configs import ConfigRegistry
+from aletheia_api.services.conversations import ConversationsService
+from aletheia_api.services.feedback import FeedbackService
+from aletheia_api.services.ingestion import IngestionService
+from aletheia_api.services.records import RecordsService
 
 
-def build_chat_service(settings: Settings) -> tuple[ChatService, Any]:
-    """Returns the service and the connection pool (closed at shutdown)."""
+@dataclass
+class Resources:
+    """Everything built from the settings. ``services`` maps a service name to the object."""
+
+    pool: Any
+    services: dict[str, Any]
+
+
+def build_tracer(settings: Settings) -> Tracer:
+    """Langfuse when both keys are set, otherwise no tracing. Spans carry the request's trace ID."""
+    secret = settings.langfuse_secret_key.get_secret_value()
+    if not settings.langfuse_public_key or not secret:
+        return NoopTracer()
+    return LangfuseTracer(
+        settings.langfuse_public_key,
+        secret,
+        settings.langfuse_host,
+        trace_id=lambda: get_trace_id() or get_request_id(),
+    )
+
+
+def build_resources(settings: Settings) -> Resources:
     config = load_pipeline_config(settings.active_config, settings.config_dir)
     pool = create_pool(settings)
     pool.open(wait=False)
     chunks = ChunkRepository(pool.connection)
     records = RecordRepository(pool.connection)
+    conversations = ConversationRepository(pool.connection)
+    coverage = CoverageCache(records.get_coverage)
+    registry = ConfigRegistry(ConfigRepository(pool.connection), settings.config_dir, settings.active_config)
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
     reranker = create_reranker(config.retrieval.model_copy(update={"reranker_on": True}))
-    llm = LLMClient(chat=OllamaChat(), embedder=BgeM3Embedder(), reranker=reranker)
-    prompts = PromptStore(settings.prompts_dir)
-    service = ChatService(
-        retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
-        ranker=RerankStage(llm),
-        records=records,
-        generator=AnswerGenerator(llm),
-        prompts=prompts,
-        config=lambda: config,
-        count_records=chunks.count_allowed_records,
-        coverage=CoverageCache(records.get_coverage).get,
-        translator=QuestionTranslator(llm, prompts),
+    tracer = build_tracer(settings)
+    chat_provider = (
+        MistralChat(api_key=settings.mistral_api_key.get_secret_value(), model=settings.mistral_chat_model)
+        if settings.llm_provider == "mistral"
+        else OllamaChat()
     )
-    return service, pool
+    llm = LLMClient(chat=chat_provider, embedder=BgeM3Embedder(), reranker=reranker, tracer=tracer)
+    prompts = PromptStore(settings.prompts_dir)
+    services: dict[str, Any] = {
+        "chat": ChatService(
+            retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
+            ranker=RerankStage(llm),
+            records=records,
+            generator=AnswerGenerator(llm),
+            prompts=prompts,
+            config=registry.active,
+            count_records=chunks.count_allowed_records,
+            coverage=coverage.get,
+            translator=QuestionTranslator(llm, prompts),
+            rewriter=FollowUpRewriter(llm, prompts),
+            conversations=conversations,
+            spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
+        ),
+        "admin_auth": AdminAuth(
+            LoginAttemptRepository(pool.connection),
+            username=settings.admin_username,
+            password_hash=settings.admin_password_hash.get_secret_value(),
+            secret=settings.session_secret.get_secret_value(),
+            secure_cookie=settings.session_cookie_secure,
+        ),
+        "rate_limiter": RateLimiter(
+            RateLimitRepository(pool.connection),
+            secret=settings.session_secret.get_secret_value(),
+            session_per_minute=settings.rate_limit_session_per_min,
+            ip_per_day=settings.rate_limit_ip_per_day,
+        ),
+        "conversations": ConversationsService(conversations, records, chunks),
+        "configs": registry,
+        "records": RecordsService(records, coverage.get),
+        "ingestion": IngestionService(IngestionRepository(pool.connection)),
+        "retention": RetentionRepository(pool.connection),
+        "feedback": FeedbackService(
+            FeedbackRepository(pool.connection),
+            CostRepository(pool.connection),
+            tracer,
+            settings.daily_spend_cap_eur,
+        ),
+    }
+    services["tracer"] = tracer
+    return Resources(pool=pool, services=services)
+
+
+def get_service(app: FastAPI, name: str) -> Any:
+    """The service ``name``: a test override if one was given, else the real one (built on first use)."""
+    overrides: dict[str, Any] = app.state.services
+    if name in overrides:
+        return overrides[name]
+    resources: Resources | None = getattr(app.state, "resources", None)
+    if resources is None:
+        resources = build_resources(app.state.settings)
+        app.state.resources = resources
+    return resources.services[name]
 
 
 def get_chat_service(app: FastAPI) -> ChatService:
-    service: ChatService | None = getattr(app.state, "chat_service", None)
-    if service is None:
-        service, pool = build_chat_service(app.state.settings)
-        app.state.chat_service = service
-        app.state.db_pool = pool
-    return service
+    return cast(ChatService, get_service(app, "chat"))
+
+
+def get_config_registry(app: FastAPI) -> ConfigRegistry:
+    return cast(ConfigRegistry, get_service(app, "configs"))
+
+
+def get_ingestion_service(app: FastAPI) -> IngestionService:
+    return cast(IngestionService, get_service(app, "ingestion"))
+
+
+def get_feedback_service(app: FastAPI) -> FeedbackService:
+    return cast(FeedbackService, get_service(app, "feedback"))
+
+
+def get_records_service(app: FastAPI) -> RecordsService:
+    return cast(RecordsService, get_service(app, "records"))
+
+
+def get_admin_auth(app: FastAPI) -> AdminAuth:
+    return cast(AdminAuth, get_service(app, "admin_auth"))
+
+
+def get_rate_limiter(app: FastAPI) -> RateLimiter:
+    return cast(RateLimiter, get_service(app, "rate_limiter"))
+
+
+def get_conversations_service(app: FastAPI) -> ConversationsService:
+    return cast(ConversationsService, get_service(app, "conversations"))
 
 
 def close_resources(app: FastAPI) -> None:
-    pool = getattr(app.state, "db_pool", None)
-    if pool is not None:
-        pool.close()
+    resources: Resources | None = getattr(app.state, "resources", None)
+    if resources is not None:
+        close = getattr(resources.services.get("tracer"), "close", None)
+        if callable(close):
+            close()  # a last flush of buffered traces
+        resources.pool.close()
