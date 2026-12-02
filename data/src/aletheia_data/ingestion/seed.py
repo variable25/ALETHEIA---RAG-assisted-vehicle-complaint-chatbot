@@ -16,19 +16,16 @@ The first embedding run downloads the BGE-M3 weights (several GB) into ``HF_HOME
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import os
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine
 
 from .build_records import Provenance, RecordBuilder
 from .embedding import Embedder, EmbeddingResult, EmbeddingStage, default_embedder, record_embedding_totals
@@ -37,6 +34,7 @@ from .parse_complaints import parse_complaints
 from .parse_recalls import parse_recalls
 from .rawstore import engine_from_env
 from .recordstore import RecordStore, UpsertCounts, record_run_totals
+from .runs import RunError, finish_run, start_run
 from .scope import LoadScope, ScopeFilter
 
 logger = logging.getLogger(__name__)
@@ -47,7 +45,7 @@ COMPLAINTS_FILE: Final = "sample_complaints.zip"
 RECALLS_FILE: Final = "sample_recalls.zip"
 
 
-class SeedError(RuntimeError):
+class SeedError(RunError):
     """The seed cannot run (missing sample files, or another ingestion run is active)."""
 
 
@@ -57,38 +55,6 @@ class SeedResult:
     upsert: UpsertCounts
     embedding: EmbeddingResult | None
     seconds: float
-
-
-@contextmanager
-def _transaction(target: Engine | Connection) -> Iterator[Connection]:
-    """A committed transaction on an engine, or the caller's own connection (tests roll it back)."""
-    if isinstance(target, Engine):
-        with target.begin() as connection:
-            yield connection
-    else:
-        yield target
-
-
-def _start_run(engine: Engine | Connection, scope: LoadScope) -> UUID:
-    with _transaction(engine) as connection:
-        active = connection.execute(text("SELECT count(*) FROM ingestion_runs WHERE status = 'running'"))
-        if active.scalar_one():
-            raise SeedError("another ingestion run is still running; wait for it or cancel it first")
-        return connection.execute(
-            text("INSERT INTO ingestion_runs (scope) VALUES (CAST(:scope AS jsonb)) RETURNING id"),
-            {"scope": json.dumps(scope.to_json())},
-        ).scalar_one()
-
-
-def _finish_run(engine: Engine | Connection, run_id: UUID, status: str, error: str | None = None) -> None:
-    with _transaction(engine) as connection:
-        connection.execute(
-            text(
-                "UPDATE ingestion_runs SET status = CAST(:status AS run_status), finished_at = now(), "
-                "error = :error WHERE id = :id"
-            ),
-            {"status": status, "error": error, "id": run_id},
-        )
 
 
 def seed(
@@ -110,7 +76,7 @@ def seed(
         if not path.is_file():
             raise SeedError(f"sample file not found: {path}")
     started = time.monotonic()
-    run_id = _start_run(engine, SAMPLE_SCOPE)
+    run_id = start_run(engine, SAMPLE_SCOPE)
     try:
         normaliser = Normaliser.from_reference()
         scope = ScopeFilter(SAMPLE_SCOPE, aliases=normaliser.aliases)
@@ -139,13 +105,13 @@ def seed(
             embedding = EmbeddingStage(engine, embedder).run()
             record_embedding_totals(engine, run_id, embedder.model_id, embedding)
             if embedding.failed:
-                _finish_run(engine, run_id, "partial", f"{embedding.failed} chunks could not be embedded")
+                finish_run(engine, run_id, "partial", f"{embedding.failed} chunks could not be embedded")
             else:
-                _finish_run(engine, run_id, "success")
+                finish_run(engine, run_id, "success")
         else:
-            _finish_run(engine, run_id, "success")
+            finish_run(engine, run_id, "success")
     except BaseException as exc:
-        _finish_run(engine, run_id, "failed", f"{type(exc).__name__}: {exc}"[:500])
+        finish_run(engine, run_id, "failed", f"{type(exc).__name__}: {exc}"[:500])
         raise
     return SeedResult(run_id=run_id, upsert=counts, embedding=embedding, seconds=time.monotonic() - started)
 
@@ -168,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             embed=not args.no_embed,
             device="cpu" if args.cpu else None,
         )
-    except SeedError as exc:
+    except RunError as exc:
         print(f"seed: {exc}")
         return 2
     counts = result.upsert
