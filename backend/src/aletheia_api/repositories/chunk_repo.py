@@ -54,6 +54,12 @@ _NO_SQL = sql.SQL("")
 # Record ids are "recall:<campaign>" or "complaint:<odi>". No percent sign, so no LIKE escaping.
 _ONLY_RECALLS = sql.SQL("AND left(ch.record_id, 7) = 'recall:'")
 _VEHICLE_PAIRS = sql.SQL("SELECT DISTINCT make, model FROM record_vehicles")
+_VEHICLE_LINES = sql.SQL(
+    """SELECT record_id, make_display, model_display, array_agg(DISTINCT model_year ORDER BY model_year)
+FROM record_vehicles WHERE record_id = ANY(%(ids)s::text[])
+GROUP BY record_id, make_display, model_display ORDER BY record_id, make_display, model_display"""
+)
+MAX_VEHICLES_PER_RECORD = 40
 
 _EXISTS_FILTERED = sql.SQL("WITH {allowed} SELECT EXISTS (SELECT 1 FROM allowed)")
 _EXISTS_ALL = sql.SQL("SELECT EXISTS (SELECT 1 FROM records)")
@@ -203,6 +209,23 @@ class ChunkRepository:
         with translate_db_errors("vehicle_pairs"), self._connect() as conn:
             rows = conn.execute(_VEHICLE_PAIRS).fetchall()
         return [(str(r[0]), str(r[1])) for r in rows]
+
+    def vehicle_lines(self, record_ids: Sequence[str]) -> dict[str, str]:
+        """Full vehicle list per record as one line ("Ford Explorer 2020, 2021; Lincoln Aviator 2020").
+
+        A recall chunk lists only its first few vehicles; the reranker needs the whole list to see
+        that a recall also covers the vehicle in the question. At most 40 vehicles per record.
+        """
+        if not record_ids:
+            return {}
+        with translate_db_errors("vehicle_lines"), self._connect() as conn:
+            rows = conn.execute(_VEHICLE_LINES, {"ids": list(dict.fromkeys(record_ids))}).fetchall()
+        parts: dict[str, list[str]] = {}
+        for record_id, make, model, years in rows:
+            items = parts.setdefault(str(record_id), [])
+            if len(items) < MAX_VEHICLES_PER_RECORD:
+                items.append(f"{make} {model} {', '.join(str(y) for y in years)}")
+        return {record_id: "; ".join(items) for record_id, items in parts.items()}
 
     # -- searches -------------------------------------------------------------------------------
 

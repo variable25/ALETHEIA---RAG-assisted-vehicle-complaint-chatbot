@@ -1472,3 +1472,19 @@ async def test_FR_GEN_08_a_model_that_obeys_the_injection_cannot_deliver_an_inve
     assert "88V888000" not in text
     assert text == "Brakes may leak [1]. "
     assert data(events, "done")["flags"] == ["regenerated"]
+
+
+async def test_FR_GEN_01_answer_sources_limits_what_the_model_gets_but_all_chunks_stay_listed() -> None:
+    rig = Rig()
+    limited = PipelineConfig(
+        name="test",
+        version=2,
+        retrieval=RetrievalSettings(answer_sources=2),
+        prompt_versions={"answer": "v1"},
+    )
+    rig.service._config = lambda: limited  # type: ignore[attr-defined]
+    events = await rig.run()
+    assert [s.n for s in rig.generator.calls[0]["sources"]] == [1, 2]
+    sources = data(events, "sources")
+    assert [c["record_id"] for c in sources["cited"]] == ["recall:R2"]
+    assert sorted(c["record_id"] for c in sources["also_retrieved"]) == ["recall:R1", "recall:R3"]

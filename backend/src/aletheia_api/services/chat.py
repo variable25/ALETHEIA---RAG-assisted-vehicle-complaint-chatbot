@@ -499,8 +499,13 @@ class ChatService:
             return
 
         system_prompt = self._prompts.get("answer", cfg.prompt_versions["answer"])
+        # The model gets the best ``answer_sources`` chunks; the rest only show as "also retrieved".
+        shown = cfg.retrieval.answer_sources
+        prompt_sources = sources if shown is None else sources[:shown]
         outcome: _Outcome | None = None
-        async with aclosing(self._generate(system_prompt, question, language, sources, cfg, usage)) as steps:
+        async with aclosing(
+            self._generate(system_prompt, question, language, prompt_sources, cfg, usage)
+        ) as steps:
             async for step in steps:
                 if isinstance(step, _Outcome):
                     outcome = step

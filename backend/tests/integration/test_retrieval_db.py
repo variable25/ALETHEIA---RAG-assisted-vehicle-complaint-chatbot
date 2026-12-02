@@ -1221,3 +1221,23 @@ def test_FR_RET_02_vehicle_pairs_lists_every_make_and_model_once(
     pairs = repo.vehicle_pairs()
     assert pairs.count((f"PAIR{sfx}", "ALPHA")) == 1
     assert (f"PAIR{sfx}", "BETA") in pairs
+
+
+def test_FR_RET_03_vehicle_lines_give_the_full_vehicle_list_of_a_record(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    rid = corpus.add_record(
+        f"TEST-{sfx}-L1",
+        f"LIST{sfx}",
+        "ALPHA",
+        2020,
+        extra_vehicles=[(f"LIST{sfx}", "ALPHA", 2021), (f"LIST{sfx}", "BETA", 2022)],
+    )
+    other = corpus.add_record(f"TEST-{sfx}-L2", f"LIST{sfx}", "GAMMA", 2023)
+    lines = repo.vehicle_lines([rid, other, "recall:does-not-exist"])
+    assert set(lines) == {rid, other}
+    assert lines[rid].count(";") == 1  # two models
+    assert "Alpha 2020, 2021" in lines[rid]
+    assert "Beta 2022" in lines[rid]
+    assert repo.vehicle_lines([]) == {}

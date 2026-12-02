@@ -135,7 +135,7 @@ def build_resources(settings: Settings) -> Resources:
     services: dict[str, Any] = {
         "chat": ChatService(
             retriever=HybridRetriever(chunks, llm, lambda: config.retrieval, vehicles=vehicle_catalog),
-            ranker=RerankStage(llm),
+            ranker=RerankStage(llm, vehicle_lines=chunks.vehicle_lines),
             records=records,
             generator=AnswerGenerator(llm),
             prompts=prompts,

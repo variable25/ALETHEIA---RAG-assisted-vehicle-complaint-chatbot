@@ -73,6 +73,10 @@ class RankedContext:
     duration_ms: int
 
 
+# What goes between a recall's chunk text and its full vehicle list when the reranker reads it.
+VEHICLES_SEPARATOR = chr(10) + "All vehicles: "
+
+
 class _FallbackError(Exception):
     def __init__(self, reason: FallbackReason) -> None:
         super().__init__(reason)
@@ -85,10 +89,12 @@ class RerankStage:
         llm: ChunkReranker,
         max_inflight: int = DEFAULT_MAX_INFLIGHT,
         clock: Callable[[], float] = time.perf_counter,
+        vehicle_lines: Callable[[list[str]], dict[str, str]] | None = None,
     ) -> None:
         if max_inflight < 1:
             raise ValueError("max_inflight must be at least 1")
         self._llm = llm
+        self._vehicle_lines = vehicle_lines
         self._max_inflight = max_inflight
         self._clock = clock
         self._inflight = 0
@@ -191,7 +197,7 @@ class RerankStage:
         """All candidates with ``rerank_score`` set, best first. Raises ``_FallbackError``."""
         if self._inflight >= self._max_inflight:
             raise _FallbackError("busy")
-        docs = [c.text for c in candidates]
+        docs = await self._documents(candidates, cfg.rerank_vehicle_list)
         self._inflight += 1
         # ensure_future (not wait_for) so a timeout does not cancel the task: the worker thread keeps
         # running anyway, and the in-flight count must stay accurate until it really ends.
@@ -206,6 +212,25 @@ class RerankStage:
             logger.warning("rerank_failed", extra={"error": type(exc).__name__})
             raise _FallbackError("error") from exc
         return _apply_scores(candidates, pairs)
+
+    async def _documents(self, candidates: list[ScoredChunk], with_vehicles: bool) -> list[str]:
+        """What the reranker reads per candidate: the chunk text plus, for recalls, the full vehicle list.
+
+        A recall chunk shows only its first vehicles ("... +16 more"), so without the list a recall that
+        covers the Mercedes G 550 scores low for a question about the G 550.
+        """
+        if self._vehicle_lines is None or not with_vehicles:
+            return [c.text for c in candidates]
+        recalls = [c.record_id for c in candidates if c.record_id.startswith("recall:")]
+        try:
+            lines = await asyncio.to_thread(self._vehicle_lines, recalls)
+        except Exception:  # the extra text is an improvement, never a reason to fail the question
+            logger.warning("vehicle_lines_unavailable")
+            return [c.text for c in candidates]
+        return [
+            f"{c.text}{VEHICLES_SEPARATOR}{lines[c.record_id]}" if c.record_id in lines else c.text
+            for c in candidates
+        ]
 
     def _call_finished(self, task: asyncio.Future[list[Scored]]) -> None:
         self._inflight -= 1
