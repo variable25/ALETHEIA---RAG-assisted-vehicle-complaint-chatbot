@@ -8,7 +8,10 @@ and the model client.
 
 from __future__ import annotations
 
+import logging
 import subprocess
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -76,6 +79,7 @@ class Resources:
 
     pool: Any
     services: dict[str, Any]
+    warm_up: Callable[[], None] = lambda: None
 
 
 def build_tracer(settings: Settings) -> Tracer:
@@ -166,7 +170,14 @@ def build_resources(settings: Settings) -> Resources:
         ),
     }
     services["tracer"] = tracer
-    return Resources(pool=pool, services=services)
+
+    def warm_up() -> None:
+        """Load BGE-M3 and the reranker now (the first call of each loads its weights)."""
+        llm.embed(["warm-up"])
+        if config.retrieval.reranker_on:
+            llm.rerank("warm-up", ["first text", "second text"], 2)
+
+    return Resources(pool=pool, services=services, warm_up=warm_up)
 
 
 def get_service(app: FastAPI, name: str) -> Any:
@@ -174,11 +185,28 @@ def get_service(app: FastAPI, name: str) -> Any:
     overrides: dict[str, Any] = app.state.services
     if name in overrides:
         return overrides[name]
-    resources: Resources | None = getattr(app.state, "resources", None)
-    if resources is None:
-        resources = build_resources(app.state.settings)
-        app.state.resources = resources
-    return resources.services[name]
+    return _resources(app).services[name]
+
+
+_BUILD_LOCK = threading.Lock()
+
+
+def _resources(app: FastAPI) -> Resources:
+    """The shared resources, built once even when the warm-up and the first request ask together."""
+    with _BUILD_LOCK:
+        resources: Resources | None = getattr(app.state, "resources", None)
+        if resources is None:
+            resources = build_resources(app.state.settings)
+            app.state.resources = resources
+        return resources
+
+
+def warm_up_models(app: FastAPI) -> None:
+    """Load the local models in the background. Never raises: the first question loads them if this fails."""
+    try:
+        _resources(app).warm_up()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("warm_up_failed", extra={"reason": type(exc).__name__})
 
 
 def get_chat_service(app: FastAPI) -> ChatService:

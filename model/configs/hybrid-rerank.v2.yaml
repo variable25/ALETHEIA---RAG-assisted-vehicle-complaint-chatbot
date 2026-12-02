@@ -1,0 +1,35 @@
+# Pipeline config "hybrid-rerank" v2 (FR-ADM-03). Same values as v1; added so a local database that already holds an older copy of v1 gets a clean row.
+# Versions are immutable once an eval run has used them: change a value by adding v2, not by editing.
+# Retrieval and reranking keys (BE-04, BE-05) and generation keys (BE-08). The generation model comes
+# from the environment (OLLAMA_CHAT_MODEL, MISTRAL_CHAT_MODEL) until BE-16 adds it here.
+name: hybrid-rerank
+version: 2
+
+# --- retrieval (FR-RET-02) ---
+chunking_strategy: default-v1
+embedding_model: bge-m3
+retrieval_mode: hybrid        # vector | fts | hybrid
+k_vector: 50
+k_fts: 50
+rrf_k: 60
+fts_match: any                # any = chunk needs one query term; all = every term (strict)
+
+# --- reranking (FR-RET-03) ---
+reranker_on: true
+reranker_device: auto         # auto | cpu | cuda. About 0.2 s on GPU, about 3.5 s on CPU (then it falls back)
+rerank_candidates: 30
+rerank_top_n: 6               # 3..10
+rerank_timeout_s: 2.0
+
+# --- relevance threshold (FR-RET-04) ---
+# PROVISIONAL: to be chosen from eval data, not guessed. Refuse before the LLM when the best score is lower.
+relevance_threshold: 0.05     # best reranker score (0..1)
+similarity_threshold: 0.40    # best cosine similarity; used when the reranker is off or fell back
+
+# --- generation (FR-GEN-07: prompts are versioned files in model/prompts, referenced here) ---
+prompt_versions:
+  answer: v1
+  translate: v1
+  rewrite: v1
+temperature: 0.2
+max_answer_tokens: 600

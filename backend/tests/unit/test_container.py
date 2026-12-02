@@ -64,3 +64,22 @@ def test_FR_UI_07_test_overrides_win_over_the_real_services() -> None:
     app = create_app(settings(), readiness_checks={}, services={"conversations": marker})
     assert get_conversations_service(app) is marker
     assert getattr(app.state, "resources", None) is None  # nothing real was built
+
+
+def test_NFR_PERF_01_warm_up_loads_the_models_once_and_never_raises() -> None:
+    from types import SimpleNamespace
+
+    from aletheia_api.services.container import Resources, warm_up_models
+
+    calls: list[str] = []
+    app = SimpleNamespace(
+        state=SimpleNamespace(resources=Resources(pool=None, services={}, warm_up=lambda: calls.append("x")))
+    )
+    warm_up_models(app)  # type: ignore[arg-type]
+    assert calls == ["x"]
+
+    def broken() -> None:
+        raise RuntimeError("no gpu")
+
+    app.state.resources = Resources(pool=None, services={}, warm_up=broken)
+    warm_up_models(app)  # type: ignore[arg-type]  # logged, not raised
