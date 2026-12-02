@@ -26,8 +26,18 @@ FIXED_TIME = datetime(2026, 12, 2, 8, 30, tzinfo=UTC)
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
+def unread(response: httpx.Response) -> httpx.Response:
+    """Re-wrap a pre-read mock response as a fresh stream, so the code under test sees wire bytes."""
+    if not isinstance(response.stream, httpx.ByteStream):
+        return response
+    raw = b"".join(response.stream)  # type: ignore[arg-type]
+    return httpx.Response(response.status_code, headers=response.headers, stream=httpx.ByteStream(raw))
+
+
 def _client(handler: Handler) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    return httpx.Client(
+        transport=httpx.MockTransport(lambda request: unread(handler(request))), follow_redirects=True
+    )
 
 
 def _serving(content_by_url: dict[str, bytes]) -> Handler:
@@ -105,9 +115,27 @@ def test_FR_ING_01_file_is_stored_unchanged_even_when_server_offers_compression(
         seen.append(request.headers.get("accept-encoding"))
         return httpx.Response(200, content=b"zip-bytes")
 
-    download_file(RECALL_URL, tmp_path, _client(handler))
+    result = download_file(RECALL_URL, tmp_path, _client(handler))
 
     assert seen == ["identity"]
+    assert result.local_path.read_bytes() == b"zip-bytes"
+
+
+def test_FR_ING_01_gzip_encoded_response_is_stored_as_sent_not_decoded(tmp_path: Path) -> None:
+    import gzip
+
+    wire = gzip.compress(b"PK-pretend-zip-bytes" * 50)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=wire, headers={"content-encoding": "gzip", "content-length": str(len(wire))}
+        )
+
+    result = download_file(RECALL_URL, tmp_path, _client(handler))
+
+    assert result.local_path.read_bytes() == wire
+    assert result.size_bytes == len(wire)
+    assert result.sha256 == hashlib.sha256(wire).hexdigest()
 
 
 def test_FR_ING_01_destination_directory_is_created(tmp_path: Path) -> None:

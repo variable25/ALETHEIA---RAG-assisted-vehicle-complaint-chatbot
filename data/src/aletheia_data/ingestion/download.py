@@ -98,16 +98,16 @@ def _attempt(client: httpx.Client, url: str, dest_dir: Path, name: str, now: Clo
                 if response.status_code != 200:
                     raise _AttemptFailed(f"HTTP status {response.status_code}", response.status_code)
                 with temp_path.open("wb") as handle:
-                    for chunk in response.iter_bytes(_CHUNK_SIZE):
+                    # iter_raw: the bytes exactly as sent, never decoded from a Content-Encoding.
+                    for chunk in response.iter_raw(_CHUNK_SIZE):
                         digest.update(chunk)
                         handle.write(chunk)
                         size += len(chunk)
                     handle.flush()
                     os.fsync(handle.fileno())
                 expected = response.headers.get("content-length")
-                if expected is not None and "content-encoding" not in response.headers:
-                    if expected.isdigit() and int(expected) != size:
-                        raise _AttemptFailed(f"incomplete body: got {size} of {expected} bytes")
+                if expected is not None and expected.isdigit() and int(expected) != size:
+                    raise _AttemptFailed(f"incomplete body: got {size} of {expected} bytes")
         except httpx.HTTPError as exc:
             raise _AttemptFailed(f"{type(exc).__name__}: {exc}") from exc
 

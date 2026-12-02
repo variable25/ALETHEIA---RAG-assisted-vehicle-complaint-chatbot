@@ -20,6 +20,15 @@ from aletheia_data.ingestion.sources import SourcesConfig
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
+
+def unread(response: httpx.Response) -> httpx.Response:
+    """Re-wrap a pre-read mock response as a fresh stream, so the code under test sees wire bytes."""
+    if not isinstance(response.stream, httpx.ByteStream):
+        return response
+    raw = b"".join(response.stream)  # type: ignore[arg-type]
+    return httpx.Response(response.status_code, headers=response.headers, stream=httpx.ByteStream(raw))
+
+
 pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -210,7 +219,7 @@ def test_FR_ING_01_fetch_sources_reports_no_change_against_the_database(
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=contents[str(request.url)])
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: unread(handler(request))))
     config = SourcesConfig(source_urls=(URL_A, URL_B), raw_dir=tmp_path)
 
     first_run = _insert_run(conn, "running")
