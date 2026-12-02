@@ -170,7 +170,7 @@ class Rig:
         self.retriever = FakeRetriever(retrieved if retrieved is not None else chunks)
         self.ranker = FakeRanker(rank if rank is not None else ranked(chunks))
         self.generator = generator or FakeGenerator(
-            [TextDelta("Brakes may fail [2]. "), TextDelta("See the recall [2][9]."), finished("")]
+            [TextDelta("Brakes may fail [2]. "), TextDelta("See the recall [2]."), finished("")]
         )
         self.service = ChatService(
             retriever=self.retriever,
@@ -205,7 +205,7 @@ async def test_FR_GEN_05_answer_events_are_meta_tokens_sources_done_in_that_orde
     assert names(events) == ["meta", "token", "token", "sources", "done"]
     assert [e.data.text for e in events if e.event == "token"] == [  # type: ignore[attr-defined]
         "Brakes may fail [2]. ",
-        "See the recall [2][9].",
+        "See the recall [2].",
     ]
 
 
@@ -240,7 +240,7 @@ async def test_FR_GEN_02_done_maps_cited_numbers_to_record_chunk_and_offsets() -
             "chunk_id": str(uuid.UUID(int=2)),
             "offsets": [20, 25],
         }
-    ]  # [9] does not exist in the source list and is not mapped (BE-10 validates it)
+    ]
     assert done["flags"] == []
     assert done["usage"] == {"input_tokens": 100, "output_tokens": 20, "cost_eur": 0.002}
 
@@ -282,7 +282,9 @@ async def test_FR_RET_01_filters_reach_the_retriever() -> None:
 
 
 async def test_FR_RET_03_rerank_fallback_is_a_flag_in_done() -> None:
-    rig = Rig(rank=ranked([chunk(1)], rerank_fallback=True, fallback_reason="timeout", reranked=False))
+    rig = Rig(
+        rank=ranked([chunk(1), chunk(2)], rerank_fallback=True, fallback_reason="timeout", reranked=False)
+    )
     done = data(await rig.run(), "done")
     assert done["flags"] == ["rerank_fallback"]
 
@@ -371,7 +373,9 @@ async def test_FR_GEN_05_llm_timeout_before_text_is_an_error_event() -> None:
 
 
 async def test_FR_GEN_05_failure_after_the_first_token_replaces_done_with_an_error() -> None:
-    generator = FakeGenerator([TextDelta("Partial "), finished("Partial")], error=LLMUnavailableError("down"))
+    generator = FakeGenerator(
+        [TextDelta("Partial answer. More"), finished("")], error=LLMUnavailableError("down")
+    )
     events = await Rig(generator=generator).run()
 
     assert names(events) == ["meta", "token", "error"]  # no sources, no done: the partial answer is not kept
@@ -502,3 +506,100 @@ async def test_FR_GEN_05_disconnect_mid_stream_stops_the_generator(
 async def _drain(events: AsyncGenerator[SseEvent, None]) -> None:
     async for _ in events:
         pass
+
+
+# --- FR-GEN-03: validation inside the stream ---------------------------------------------------
+
+
+class ScriptedGenerator:
+    """One list of text pieces per attempt; each attempt ends with a Finished carrying its own usage."""
+
+    def __init__(self, *attempts: list[str]) -> None:
+        self.attempts = list(attempts)
+        self.calls = 0
+        self.closed = 0
+
+    async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:
+        pieces = self.attempts[min(self.calls, len(self.attempts) - 1)]
+        self.calls += 1
+        try:
+            for piece in pieces:
+                yield TextDelta(piece)
+            yield Finished("".join(pieces), 100, 20, Decimal("0.002"))
+        finally:
+            self.closed += 1
+
+
+def delivered_text(events: list[SseEvent]) -> str:
+    return "".join(e.data.text for e in events if e.event == "token")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_03_invalid_citation_is_removed_flagged_and_not_a_citation() -> None:
+    # 3 sources are provided; the model cites [7]
+    generator = ScriptedGenerator(["Brakes may fail [2] [7]. ", "Done [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]. Done [1]."
+    done = data(events, "done")
+    assert done["flags"] == ["invalid_citation"]
+    assert [c["n"] for c in done["citations"]] == [2, 1]  # in order of appearance
+    assert generator.calls == 1
+
+
+async def test_FR_GEN_03_unknown_identifier_in_the_first_sentence_regenerates_once() -> None:
+    generator = ScriptedGenerator(
+        ["Recall 99V999000 covers brakes [1]. ", "More text [1]."],
+        ["Brakes may fail [2]. ", "Done [1]."],
+    )
+    events = await Rig(generator=generator).run()
+
+    text = delivered_text(events)
+    assert text == "Brakes may fail [2]. Done [1]."
+    assert "99V999000" not in text
+    done = data(events, "done")
+    assert done["flags"] == ["regenerated"]
+    assert generator.calls == 2
+    assert generator.closed == 2  # the thrown-away attempt was closed too (upstream call cancelled)
+    assert done["usage"]["input_tokens"] == 100  # only the attempt that ran to its end reported usage
+
+
+async def test_FR_GEN_03_unknown_identifier_after_text_was_sent_removes_only_that_sentence() -> None:
+    generator = ScriptedGenerator(["Brakes may fail [2]. ", "Recall 99V999000 too [1]. ", "Done [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]. Done [1]."
+    assert data(events, "done")["flags"] == ["sentence_removed"]
+    assert generator.calls == 1  # no regeneration: the first sentence is already with the client
+
+
+async def test_FR_GEN_03_identifier_that_persists_after_regeneration_is_removed() -> None:
+    generator = ScriptedGenerator(
+        ["Recall 99V999000 [1]. ", "Fine [1]."],
+        ["Recall 99V999000 [1]. ", "Fine [1]."],
+    )
+    events = await Rig(generator=generator).run()
+
+    text = delivered_text(events)
+    assert text == "Fine [1]."
+    assert "99V999000" not in text
+    assert data(events, "done")["flags"] == ["regenerated", "sentence_removed"]
+    assert generator.calls == 2  # one regeneration at most
+
+
+async def test_FR_GEN_03_when_every_sentence_is_removed_the_answer_becomes_a_refusal() -> None:
+    generator = ScriptedGenerator(["Recall 99V999000 [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert names(events)[-3:] == ["token", "sources", "done"]
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert data(events, "sources")["no_sources"]["llm_called"] is True
+    assert "99V999000" not in delivered_text(events)
+
+
+async def test_FR_GEN_03_a_correct_answer_passes_through_unchanged_in_sentences() -> None:
+    generator = ScriptedGenerator(["Brakes ", "may fail [2]", ". Se", "e the recall [1]."])
+    events = await Rig(generator=generator).run()
+
+    tokens = [e.data.text for e in events if e.event == "token"]  # type: ignore[attr-defined]
+    assert tokens == ["Brakes may fail [2]. ", "See the recall [1]."]  # sentence by sentence
+    assert data(events, "done")["flags"] == []
