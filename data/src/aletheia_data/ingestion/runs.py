@@ -99,20 +99,33 @@ def run_status(target: Engine | Connection, run_id: UUID) -> str | None:
 
 
 def request_cancel(target: Engine | Connection, run_id: UUID) -> bool:
-    """Cancel a running run (status ``cancelled``, ``finished_at`` set); false when it was not running.
+    """Ask a running run to stop: sets ``cancel_requested_at`` (what the API does). False if not running.
 
-    The pipeline notices the change at its next check, keeps everything loaded so far (a partial result) and
-    stops. The admin API role may only update ``status``; see the notes in ``docs/agents/data-agent.md``.
+    The pipeline polls the column between batches, keeps everything loaded so far and finishes the run
+    itself: ``partial`` when records were written, ``cancelled`` otherwise (D-33).
     """
     with transaction(target) as connection:
         done = connection.execute(
             text(
-                "UPDATE ingestion_runs SET status = 'cancelled', finished_at = now(), "
-                "error = 'cancelled on request' WHERE id = :id AND status = 'running'"
+                "UPDATE ingestion_runs SET cancel_requested_at = now() "
+                "WHERE id = :id AND status = 'running' AND cancel_requested_at IS NULL"
             ),
             {"id": run_id},
         )
     return bool(done.rowcount)
+
+
+def cancel_requested(target: Engine | Connection, run_id: UUID) -> bool:
+    """True when a cancel was requested for the run, or the run is no longer ``running``."""
+    with transaction(target) as connection:
+        row = connection.execute(
+            text(
+                "SELECT cancel_requested_at IS NOT NULL OR status <> 'running' "
+                "FROM ingestion_runs WHERE id = :id"
+            ),
+            {"id": run_id},
+        ).first()
+    return bool(row[0]) if row is not None else False
 
 
 def finish_run(target: Engine | Connection, run_id: UUID, status: str, error: str | None = None) -> None:

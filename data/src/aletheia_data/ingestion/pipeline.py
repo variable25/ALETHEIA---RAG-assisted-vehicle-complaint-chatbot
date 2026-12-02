@@ -15,11 +15,12 @@ The run row is created first and always closed:
 
 * ``success``; ``partial`` when some chunks could not be embedded;
 * ``failed`` with the error text;
-* ``cancelled`` when the run was cancelled (FR-ADM-02). A cancel is a status change of the run row to anything
-  other than ``running`` (``runs.request_cancel``), or Ctrl+C, or the ``cancel`` callback. The pipeline checks
-  between batches (at most once a second), stops at the next check and keeps everything loaded so far: the
-  result is partial, the loaded records are complete and consistent (each batch is one transaction), and a
-  later run continues where this one stopped because the upsert and the embedding stage skip finished work.
+* cancelled (FR-ADM-02, D-33): the API sets ``ingestion_runs.cancel_requested_at`` (``runs.request_cancel``);
+  Ctrl+C and the ``cancel`` callback act the same way. The pipeline checks between batches (at most once a
+  second), stops at the next check, keeps everything loaded so far and finishes the run itself: ``partial``
+  when records were written, ``cancelled`` when not. Loaded records are complete and consistent (each batch is
+  one transaction), and a later run continues where this one stopped because the upsert and the embedding
+  stage skip finished work.
 
 Only one run can be active (database constraint).
 
@@ -49,7 +50,7 @@ from .parse_complaints import parse_complaints
 from .parse_recalls import parse_recalls
 from .rawstore import RawFileStore
 from .recordstore import RecordStore, UpsertCounts, record_run_totals
-from .runs import finish_run, run_status, start_run, transaction, update_stage
+from .runs import cancel_requested, finish_run, start_run, transaction, update_stage
 from .scope import DEFAULT_SCOPE, LoadScope, ScopeFilter
 from .sources import SourcesConfig, file_name_from_url
 
@@ -134,8 +135,7 @@ class _Cancel:
             self.is_set = True
         elif force or now - self._last >= self._interval:
             self._last = now
-            status = run_status(self._engine, self._run_id)
-            if status is not None and status != "running":
+            if cancel_requested(self._engine, self._run_id):
                 self.is_set = True
         return self.is_set
 
@@ -330,12 +330,15 @@ def _cancelled(
     started: float,
     say: Callable[[str], None],
 ) -> PipelineResult:
-    """Close a cancelled run: the stage stops where it is, loaded data stays, status ``cancelled``."""
+    """Close a cancelled run: the stage stops where it is and loaded data stays. The status is ``partial``
+    when records were written (a usable partial result), ``cancelled`` when nothing was (D-33)."""
     seconds = time.monotonic() - started
     result.seconds[stage] = seconds
     update_stage(engine, run_id, stage, state="done", seconds=seconds, detail="stopped by cancel request")
-    finish_run(engine, run_id, "cancelled", "cancelled on request")
-    result.status = "cancelled"
+    wrote = result.upsert.records > 0 or (result.embedding is not None and result.embedding.embedded > 0)
+    status = "partial" if wrote else "cancelled"
+    finish_run(engine, run_id, status, "cancelled on request")
+    result.status = status
     result.cancelled = True
     say(f"cancelled during {stage}; what was loaded stays in the database")
     return result

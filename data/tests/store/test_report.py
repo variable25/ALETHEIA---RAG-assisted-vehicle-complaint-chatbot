@@ -16,7 +16,14 @@ from aletheia_data.ingestion.report import (
     list_reports,
     load_report,
 )
-from aletheia_data.ingestion.runs import finish_run, request_cancel, run_status, start_run, update_stage
+from aletheia_data.ingestion.runs import (
+    cancel_requested,
+    finish_run,
+    request_cancel,
+    run_status,
+    start_run,
+    update_stage,
+)
 from aletheia_data.ingestion.scope import DEFAULT_SCOPE
 from sqlalchemy import Connection, text
 
@@ -187,10 +194,11 @@ def test_FR_ADM_02_a_cancel_request_stops_the_load_and_keeps_what_was_stored(con
         log=lambda _m: None,
     )
     assert result.cancelled
-    assert result.status == "cancelled"
+    assert result.status in ("partial", "cancelled")  # partial when records were written, else cancelled
+    assert (result.status == "partial") == (result.upsert.records > 0)
     report = load_report(conn, result.run_id)
     assert report is not None
-    assert report.status == "cancelled"
+    assert report.status == result.status
     assert report.finished_at is not None
     assert report.partial == (report.counts.read > 0)
     # Nothing half-written: every stored record has its chunk, and no later stage ran.
@@ -224,8 +232,11 @@ def test_FR_ADM_02_cancelling_the_run_row_stops_the_embedding_and_a_rerun_finish
             return super().embed(texts)
 
     first = run_pipeline(conn, files=_files(), embedder=CancellingEmbedder(), log=lambda _m: None)
-    assert first.status == "cancelled"
-    assert run_status(conn, first.run_id) == "cancelled"
+    assert first.status == "partial"  # records were stored before the cancel arrived (D-33)
+    assert run_status(conn, first.run_id) == "partial"
+    cancelled_report = load_report(conn, first.run_id)
+    assert cancelled_report is not None
+    assert cancelled_report.cancel_requested
     chunks = conn.execute(text("SELECT count(*) FROM chunks")).scalar_one()
     embedded_after_cancel = conn.execute(text("SELECT count(*) FROM embeddings")).scalar_one()
     assert chunks > 0
@@ -244,6 +255,28 @@ def test_FR_ADM_02_request_cancel_only_affects_a_running_run(conn: Connection) -
     finish_run(conn, run_id, "success")
     assert request_cancel(conn, run_id) is False
     assert run_status(conn, run_id) == "success"
+
+
+@pytest.mark.integration
+def test_FR_ADM_02_a_cancel_before_any_record_is_written_ends_the_run_as_cancelled(conn: Connection) -> None:
+    _no_active_run(conn)
+    result = run_pipeline(conn, files=_files(), embed=False, cancel=lambda: True, log=lambda _m: None)
+    assert result.status == "cancelled"
+    assert result.upsert.records == 0
+    assert conn.execute(text("SELECT count(*) FROM records")).scalar_one() == 0
+    report = load_report(conn, result.run_id)
+    assert report is not None
+    assert report.finished_at is not None
+
+
+@pytest.mark.integration
+def test_FR_ADM_02_request_cancel_sets_the_column_once_and_keeps_the_run_running(conn: Connection) -> None:
+    _no_active_run(conn)
+    run_id = start_run(conn, DEFAULT_SCOPE)
+    assert request_cancel(conn, run_id) is True
+    assert request_cancel(conn, run_id) is False  # already requested
+    assert run_status(conn, run_id) == "running"
+    assert cancel_requested(conn, run_id) is True
 
 
 @pytest.mark.integration

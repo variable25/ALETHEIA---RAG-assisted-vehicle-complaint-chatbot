@@ -49,7 +49,7 @@ CONTRACT_STAGES: Final[tuple[tuple[str, str], ...]] = (
 
 _SQL = """
 SELECT id, status::text, scope, started_at, finished_at, stage_timings, counts, unmapped_components,
-       pii_replacements, tokens, cost_eur, error
+       pii_replacements, tokens, cost_eur, error, cancel_requested_at
 FROM ingestion_runs
 """
 
@@ -99,6 +99,7 @@ class RunReport(BaseModel):
     cost_eur: float
     embedding_model: str | None
     partial: bool
+    cancel_requested: bool = False
     error: str | None
 
 
@@ -161,7 +162,21 @@ def build_stages(stage_timings: Mapping[str, Any], status: str) -> tuple[list[St
 
 def report_from_row(row: Any, now: datetime | None = None) -> RunReport:
     """Build a report from one ``ingestion_runs`` row (columns in the order of ``_SQL``)."""
-    (run_id, status, scope, started, finished, timings, counts, unmapped, pii, tokens, cost, error) = row
+    (
+        run_id,
+        status,
+        scope,
+        started,
+        finished,
+        timings,
+        counts,
+        unmapped,
+        pii,
+        tokens,
+        cost,
+        error,
+        cancel_at,
+    ) = row
     timings = timings or {}
     stages, current = build_stages(timings, status)
     counts_report = build_counts(counts or {})
@@ -189,6 +204,7 @@ def report_from_row(row: Any, now: datetime | None = None) -> RunReport:
         cost_eur=float(cost or 0),
         embedding_model=model if isinstance(model, str) else None,
         partial=status in ("partial", "cancelled", "failed") and counts_report.read > 0,
+        cancel_requested=cancel_at is not None,
         error=error,
     )
 
