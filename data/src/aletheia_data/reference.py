@@ -1,4 +1,4 @@
-"""Reference data loaders: component taxonomy (FR-ING-03) and make deny-list (FR-ING-04).
+"""Reference data loaders: component taxonomy and make aliases (FR-ING-03), make deny-list (FR-ING-04).
 
 The files live in ``data/reference/`` of the repository, outside the Python package. The directory is
 resolved by :func:`reference_dir`:
@@ -22,6 +22,7 @@ from typing import Any
 REFERENCE_DIR_ENV = "ALETHEIA_REFERENCE_DIR"
 TAXONOMY_FILENAME = "component_taxonomy_v1.json"
 DENY_LIST_FILENAME = "make_deny_list.txt"
+MAKE_ALIASES_FILENAME = "make_aliases_v1.json"
 MAX_TAXONOMY_VALUES = 20
 
 
@@ -101,6 +102,29 @@ class MakeDenyList:
     def is_denied_make(self, make: str) -> bool:
         """True if ``make`` (any case, any whitespace) exactly equals a deny-listed make."""
         return normalise_make(make) in self.makes
+
+
+@dataclass(frozen=True)
+class MakeAliases:
+    """Versioned table that folds spelling variants of a make into one canonical make (FR-ING-03).
+
+    ``aliases`` maps a variant to its canonical make, both in canonical form (upper case, whitespace
+    collapsed). ``display`` holds the display spelling of makes that plain title case gets wrong
+    (``BMW``, ``GMC``, ``McLaren``). Only the make column is folded; there is no model alias.
+    """
+
+    version: str
+    aliases: dict[str, str] = field(default_factory=lambda: {})
+    display: dict[str, str] = field(default_factory=lambda: {})
+
+    def canonical_make(self, raw: str) -> str:
+        """Canonical make for a source value: upper case, whitespace collapsed, alias folded."""
+        canon = normalise_make(raw)
+        return self.aliases.get(canon, canon)
+
+    def display_override(self, canonical_make: str) -> str | None:
+        """Display spelling for a canonical make, or ``None`` when title case is right."""
+        return self.display.get(canonical_make)
 
 
 def _require_str(obj: dict[str, Any], key: str, where: str) -> str:
@@ -187,3 +211,60 @@ def load_make_deny_list(path: Path | None = None) -> MakeDenyList:
     if version is None:
         raise ReferenceDataError(f"{file}: missing '# version: <label>' line")
     return MakeDenyList(version=version, makes=frozenset(makes))
+
+
+def load_make_aliases(path: Path | None = None) -> MakeAliases:
+    """Load and validate the make alias table (default: ``make_aliases_v1.json``).
+
+    Raises :class:`ReferenceDataError` for a missing version, an empty or duplicate alias, an alias that
+    equals its target, an alias chain (a target that is itself an alias), values that are not in
+    canonical form, or a display spelling that is not the same text in a different case.
+    """
+    file = path or reference_dir() / MAKE_ALIASES_FILENAME
+    where = str(file)
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ReferenceDataError(f"{where}: cannot read make alias file: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ReferenceDataError(f"{where}: top level must be an object")
+    doc: dict[str, Any] = data
+    version = _require_str(doc, "version", where)
+
+    raw_aliases = doc.get("aliases")
+    if not isinstance(raw_aliases, list):
+        raise ReferenceDataError(f"{where}: 'aliases' must be a list")
+    aliases: dict[str, str] = {}
+    for item in raw_aliases:
+        if not isinstance(item, dict):
+            raise ReferenceDataError(f"{where}: every alias entry must be an object")
+        entry: dict[str, Any] = item
+        alias = _require_str(entry, "alias", where)
+        target = _require_str(entry, "make", where)
+        _require_str(entry, "basis", where)
+        if alias != normalise_make(alias) or target != normalise_make(target):
+            raise ReferenceDataError(f"{where}: alias {alias!r} -> {target!r} must be canonical upper case")
+        if alias == target:
+            raise ReferenceDataError(f"{where}: alias {alias!r} equals its target")
+        if alias in aliases:
+            raise ReferenceDataError(f"{where}: duplicate alias {alias!r}")
+        aliases[alias] = target
+    for alias, target in aliases.items():
+        if target in aliases:
+            raise ReferenceDataError(
+                f"{where}: alias {alias!r} points at {target!r}, which is itself an alias"
+            )
+
+    raw_display = doc.get("display", {})
+    if not isinstance(raw_display, dict):
+        raise ReferenceDataError(f"{where}: 'display' must be an object")
+    display: dict[str, str] = {}
+    for key, value in raw_display.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ReferenceDataError(f"{where}: display value for {key!r} must be a non-empty string")
+        if key != normalise_make(key):
+            raise ReferenceDataError(f"{where}: display key {key!r} must be canonical upper case")
+        if value != value.strip() or value.upper() != key:
+            raise ReferenceDataError(f"{where}: display {value!r} must be {key!r} in other letter case")
+        display[key] = value
+    return MakeAliases(version=version, aliases=aliases, display=display)

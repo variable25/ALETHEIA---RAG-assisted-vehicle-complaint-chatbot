@@ -1,0 +1,26 @@
+{
+  "version": "v1",
+  "aliases": [
+    {"alias": "MERCEDES BENZ", "make": "MERCEDES-BENZ", "basis": "observed: 4 vehicle rows in MY 2019-2025 (2026-12-02 files)"},
+    {"alias": "MERCEDES", "make": "MERCEDES-BENZ", "basis": "observed: 1 vehicle row in MY 2019-2025 (2026-12-02 files)"},
+    {"alias": "LANDROVER", "make": "LAND ROVER", "basis": "spelling variant, not seen in the files measured so far"},
+    {"alias": "ROLLS ROYCE", "make": "ROLLS-ROYCE", "basis": "spelling variant, not seen in the files measured so far"},
+    {"alias": "ALFA-ROMEO", "make": "ALFA ROMEO", "basis": "spelling variant, not seen in the files measured so far"},
+    {"alias": "ASTON-MARTIN", "make": "ASTON MARTIN", "basis": "spelling variant, not seen in the files measured so far"},
+    {"alias": "VW", "make": "VOLKSWAGEN", "basis": "abbreviation, not seen in the files measured so far"},
+    {"alias": "CHEVY", "make": "CHEVROLET", "basis": "abbreviation, not seen in the files measured so far"}
+  ],
+  "display": {
+    "BMW": "BMW",
+    "BYD": "BYD",
+    "GMC": "GMC",
+    "KTM": "KTM",
+    "MG": "MG",
+    "MINI": "MINI",
+    "RAM": "RAM",
+    "AM GENERAL": "AM General",
+    "MCLAREN": "McLaren",
+    "VINFAST": "VinFast",
+    "DELOREAN": "DeLorean"
+  }
+}
