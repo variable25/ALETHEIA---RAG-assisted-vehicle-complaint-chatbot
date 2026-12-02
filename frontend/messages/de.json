@@ -185,5 +185,18 @@
   "feedback.col.comment": "Kommentar",
   "ingestion.outcome": "Ergebnis",
   "ingestion.trend": "Gelesene Datensätze pro Lauf",
-  "ingestion.stageTime": "Zeit pro Phase"
+  "ingestion.stageTime": "Zeit pro Phase",
+  "record.vehicles": "Fahrzeuge",
+  "record.components": "Komponenten",
+  "record.reportDate": "Meldedatum",
+  "record.manufacturer": "Hersteller",
+  "record.affected": "Betroffene Fahrzeuge",
+  "record.complaintDate": "Beschwerdedatum",
+  "record.narrative": "SCHILDERUNG",
+  "table.start": "Beginn",
+  "table.status": "Status",
+  "table.trace": "Trace",
+  "chat.conversation": "Unterhaltung",
+  "a11y.skip": "Zum Hauptinhalt springen",
+  "sources.citedAs": "Zitiert als [{n}] in der Antwort"
 }

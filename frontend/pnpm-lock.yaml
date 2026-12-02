@@ -72,6 +72,9 @@ importers:
       autoprefixer:
         specifier: ^10.4.20
         version: 10.7.1(postcss@8.5.34)
+      axe-core:
+        specifier: ^4.14.1
+        version: 4.14.1
       jsdom:
         specifier: ^25.0.1
         version: 25.0.1
@@ -1197,6 +1200,10 @@ packages:
     hasBin: true
     peerDependencies:
       postcss: ^8.1.0
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   bail@2.0.2:
     resolution: {integrity: sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==}
@@ -3315,6 +3322,8 @@ snapshots:
       picocolors: 1.1.1
       postcss: 8.5.34
       postcss-value-parser: 4.2.0
+
+  axe-core@4.14.1: {}
 
   bail@2.0.2: {}
 

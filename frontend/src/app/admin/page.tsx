@@ -225,10 +225,10 @@ export default function IngestionPage() {
             <table className="w-full text-left text-[12px]">
               <thead>
                 <tr className="bg-canvas text-[11px] font-semibold text-slate">
-                  <th className="rounded-l-[10px] px-3 py-2">Start</th>
+                  <th className="rounded-l-[10px] px-3 py-2">{t("table.start")}</th>
                   <th className="px-3 py-2">{t("ingestion.kpi.read")}</th>
                   <th className="px-3 py-2">{t("ingestion.kpi.embeddings")}</th>
-                  <th className="rounded-r-[10px] px-3 py-2">Status</th>
+                  <th className="rounded-r-[10px] px-3 py-2">{t("table.status")}</th>
                 </tr>
               </thead>
               <tbody>

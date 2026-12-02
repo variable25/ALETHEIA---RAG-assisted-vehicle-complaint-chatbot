@@ -53,7 +53,7 @@ function AnswerText({
     return children;
   };
   return (
-    <div className="answer text-[15px] leading-[23px]">
+    <div className="answer text-[15px] leading-[23px]" lang={message.language}>
       <ReactMarkdown
         components={{
           p: ({ children }) => <p>{withChips(children)}</p>,

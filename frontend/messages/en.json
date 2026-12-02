@@ -185,5 +185,18 @@
   "feedback.col.comment": "Comment",
   "ingestion.outcome": "Outcome",
   "ingestion.trend": "Records read per run",
-  "ingestion.stageTime": "Time per stage"
+  "ingestion.stageTime": "Time per stage",
+  "record.vehicles": "Vehicles",
+  "record.components": "Components",
+  "record.reportDate": "Report date",
+  "record.manufacturer": "Manufacturer",
+  "record.affected": "Vehicles affected",
+  "record.complaintDate": "Complaint date",
+  "record.narrative": "NARRATIVE",
+  "table.start": "Start",
+  "table.status": "Status",
+  "table.trace": "Trace",
+  "chat.conversation": "Conversation",
+  "a11y.skip": "Skip to main content",
+  "sources.citedAs": "Cited as [{n}] in the answer"
 }

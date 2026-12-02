@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, ExternalLink, Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { RecordView as RecordData, SourceCard as Card, SourcesEvent } from "@/lib/types";
@@ -90,18 +90,23 @@ function highlight(text: string, offsets: [number, number] | undefined) {
   return { before: text.slice(0, offsets[0]), mark: text.slice(offsets[0], offsets[1]), after: text.slice(offsets[1]) };
 }
 
-export function RecordBody({ record, offsets }: { record: RecordData; offsets?: [number, number] }) {
+export function RecordBody({ record, offsets, citedN }: { record: RecordData; offsets?: [number, number]; citedN?: number }) {
   const { t, language } = useI18n();
+  const markRef = useRef<HTMLElement>(null);
   const { before, mark, after } = highlight(record.body_text, offsets);
+  // the highlighted passage scrolls into view when the record opens (design-spec 3.4)
+  useEffect(() => {
+    markRef.current?.scrollIntoView?.({ block: "center" });
+  }, [record.id, offsets?.[0], offsets?.[1]]);
   const meta: [string, string][] = [
     [t("sources.title"), record.provenance.source],
-    ["Vehicles", record.vehicles.map((v) => `${v.make} ${v.model} ${v.model_year}`).join(", ")],
-    ["Components", record.components.map((c) => c.component).join(", ")],
+    [t("record.vehicles"), record.vehicles.map((v) => `${v.make} ${v.model} ${v.model_year}`).join(", ")],
+    [t("record.components"), record.components.map((c) => c.component).join(", ")],
   ];
-  if (record.recall?.report_date) meta.push(["Report date", formatDate(record.recall.report_date, language)]);
-  if (record.recall?.manufacturer) meta.push(["Manufacturer", record.recall.manufacturer]);
-  if (record.recall?.potentially_affected) meta.push(["Affected", String(record.recall.potentially_affected)]);
-  if (record.complaint?.complaint_date) meta.push(["Complaint date", formatDate(record.complaint.complaint_date, language)]);
+  if (record.recall?.report_date) meta.push([t("record.reportDate"), formatDate(record.recall.report_date, language)]);
+  if (record.recall?.manufacturer) meta.push([t("record.manufacturer"), record.recall.manufacturer]);
+  if (record.recall?.potentially_affected) meta.push([t("record.affected"), String(record.recall.potentially_affected)]);
+  if (record.complaint?.complaint_date) meta.push([t("record.complaintDate"), formatDate(record.complaint.complaint_date, language)]);
   return (
     <article className="space-y-4">
       <div className="flex items-center gap-2">
@@ -120,15 +125,16 @@ export function RecordBody({ record, offsets }: { record: RecordData; offsets?: 
       {record.recall?.defect_summary && <Section title={t("sources.defect")} text={record.recall.defect_summary} />}
       {record.recall?.consequence && <Section title={t("sources.consequence")} text={record.recall.consequence} />}
       {record.recall?.remedy && <Section title={t("sources.remedy")} text={record.recall.remedy} />}
-      {record.complaint?.narrative && <Section title="NARRATIVE" text={record.complaint.narrative} />}
+      {record.complaint?.narrative && <Section title={t("record.narrative")} text={record.complaint.narrative} />}
       {mark && (
         <div>
           <div className="overline mb-1">{t("sources.passage")}</div>
           <p className="whitespace-pre-wrap border-l-[3px] border-terracotta bg-terracotta-tint p-3 text-[13px] leading-[19px]">
             <span className="text-slate">{before.slice(-80)}</span>
-            <mark className="bg-transparent font-semibold text-ink">{mark}</mark>
+            <mark ref={markRef} className="bg-transparent font-semibold text-ink">{mark}</mark>
             <span className="text-slate">{after.slice(0, 80)}</span>
           </p>
+          {citedN !== undefined && <p className="mt-1 text-[12px] text-terracotta">{t("sources.citedAs", { n: citedN })}</p>}
         </div>
       )}
       <p className="text-[12px] text-muted">
@@ -156,7 +162,7 @@ function Section({ title, text }: { title: string; text: string }) {
 }
 
 /** Fetches a record and shows it (panel record view and the /records/[id] page). */
-export function RecordLoader({ id, offsets }: { id: string; offsets?: [number, number] }) {
+export function RecordLoader({ id, offsets, citedN }: { id: string; offsets?: [number, number]; citedN?: number }) {
   const { t } = useI18n();
   const [record, setRecord] = useState<RecordData | null>(null);
   const [failed, setFailed] = useState(false);
@@ -173,7 +179,7 @@ export function RecordLoader({ id, offsets }: { id: string; offsets?: [number, n
   }, [id]);
   if (failed) return <p className="text-slate">{t("record.notFound")}</p>;
   if (!record) return <p className="text-slate">{t("common.loading")}</p>;
-  return <RecordBody record={record} offsets={offsets} />;
+  return <RecordBody record={record} offsets={offsets} citedN={citedN} />;
 }
 
 export function SourcesPanel({
@@ -217,7 +223,7 @@ export function SourcesPanel({
       </div>
 
       {openCard ? (
-        <RecordLoader id={openCard.record_id} offsets={openCard.offsets} />
+        <RecordLoader id={openCard.record_id} offsets={openCard.offsets} citedN={openCard.n} />
       ) : refusal ? (
         <div className="rounded-[18px] bg-canvas p-4">
           <Search size={20} className="mb-2 text-slate" aria-hidden="true" />

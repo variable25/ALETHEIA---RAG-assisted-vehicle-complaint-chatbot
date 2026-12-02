@@ -46,7 +46,7 @@ export default function FeedbackPage() {
                   <th className="px-3 py-2">{t("feedback.col.rating")}</th>
                   <th className="px-3 py-2">{t("feedback.reasons")}</th>
                   <th className="px-3 py-2">{t("feedback.col.comment")}</th>
-                  <th className="rounded-r-[10px] px-3 py-2">Trace</th>
+                  <th className="rounded-r-[10px] px-3 py-2">{t("table.trace")}</th>
                 </tr>
               </thead>
               <tbody>

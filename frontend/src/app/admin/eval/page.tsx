@@ -150,7 +150,7 @@ export default function EvalPage() {
                   <th className="px-3 py-2">{t("eval.col.testSet")}</th>
                   <th className="px-3 py-2">{t("eval.col.started")}</th>
                   <th className="px-3 py-2">{t("eval.col.cost")}</th>
-                  <th className="rounded-r-[10px] px-3 py-2">Status</th>
+                  <th className="rounded-r-[10px] px-3 py-2">{t("table.status")}</th>
                 </tr>
               </thead>
               <tbody>

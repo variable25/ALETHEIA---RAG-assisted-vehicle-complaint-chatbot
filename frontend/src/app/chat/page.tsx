@@ -194,6 +194,9 @@ export default function ChatPage() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-canvas">
+      <a href="#conversation" className="sr-only z-50 rounded-lg bg-surface px-3 py-2 focus:not-sr-only focus:absolute focus:left-2 focus:top-2">
+        {t("a11y.skip")}
+      </a>
       <nav aria-label={t("brand")} className="hidden w-[264px] shrink-0 flex-col gap-4 bg-sand px-4 py-5 md:flex">
         <div className="flex items-center gap-2">
           <Orb size={26} />
@@ -213,7 +216,7 @@ export default function ChatPage() {
               <button
                 type="button"
                 aria-label={t("chat.deleteConversation")}
-                className="mr-2 hidden rounded p-1 text-muted hover:text-brick group-hover:block"
+                className="mr-2 rounded p-1 text-muted opacity-0 hover:text-brick focus:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
                 onClick={async () => {
                   await deleteConversation(c.id);
                   if (c.id === conversationId) startNew();
@@ -249,7 +252,7 @@ export default function ChatPage() {
       <main className="flex min-w-0 flex-1 flex-col gap-4 px-10 py-[18px]">
         <header className="flex h-9 items-center justify-between">
           <h1 className="truncate text-[14px] font-semibold text-cocoa">
-            {conversations.find((c) => c.id === conversationId)?.title ?? ""}
+            {conversations.find((c) => c.id === conversationId)?.title ?? <span className="sr-only">{t("brand")}</span>}
           </h1>
           {canShowPanel && (
             <Button ref={toggleRef} variant="outline" size="pill" aria-pressed={showPanel} onClick={() => setPanelOpen(!panelOpen)}>
@@ -258,7 +261,7 @@ export default function ChatPage() {
           )}
         </header>
 
-        <section className="flex-1 overflow-y-auto" aria-label="Conversation">
+        <section className="flex-1 overflow-y-auto" id="conversation" aria-label={t("chat.conversation")}>
           {empty ? (
             <div className="mx-auto flex h-full max-w-[760px] flex-col items-center justify-center gap-6 text-center">
               <Orb size={112} />
