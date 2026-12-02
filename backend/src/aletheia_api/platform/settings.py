@@ -1,0 +1,64 @@
+"""Runtime settings, read from environment variables (NFR-SEC-01: no secrets in code).
+
+Variable names follow ``docs/technical/env.example``. Everything has a harmless default so
+the app and the unit tests start without a real ``.env``; real values come from the
+environment (or a git-ignored ``.env`` in the working directory during development).
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any
+
+from psycopg.conninfo import make_conninfo
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The API always connects as this least-privilege role, never as the owner (NFR-SEC-03).
+API_DB_ROLE = "aletheia_api"
+
+
+class Settings(BaseSettings):
+    """Process-wide configuration. Field names map to upper-case env vars (``log_level`` -> ``LOG_LEVEL``)."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",  # .env also holds variables for other services
+        case_sensitive=False,
+    )
+
+    service_name: str = "aletheia-api"
+    log_level: str = "INFO"
+
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "aletheia"
+    aletheia_api_db_password: SecretStr = SecretStr("")
+
+    ollama_base_url: str = "http://localhost:11434"
+    active_config: str = "hybrid-rerank.v1"
+    session_secret: SecretStr = SecretStr("")
+
+    def database_dsn(self, **extra: str | int) -> str:
+        """libpq-style conninfo for the ``aletheia_api`` role.
+
+        Contains the password: pass it straight to psycopg and never log it.
+        """
+        params: dict[str, Any] = {
+            "host": self.postgres_host,
+            "port": self.postgres_port,
+            "dbname": self.postgres_db,
+            "user": API_DB_ROLE,
+        }
+        password = self.aletheia_api_db_password.get_secret_value()
+        if password:
+            params["password"] = password
+        params.update(extra)
+        return make_conninfo(**params)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings for the running process. Tests build their own ``Settings`` instead."""
+    return Settings()
