@@ -7,8 +7,9 @@ import { sendFeedback } from "@/lib/api";
 import { describeFilters, knownCitations, splitCitations } from "@/lib/citations";
 import { useI18n } from "@/lib/i18n";
 import type { ChatMessage } from "@/lib/types";
+import { Button } from "@/components/ui/button";
 import { CitationChip } from "./sources";
-import { Orb } from "./ui";
+import { Orb } from "./common";
 
 export function UserBubble({ text }: { text: string }) {
   return (
@@ -33,7 +34,11 @@ function AnswerText({
   onHover: (n: number | null) => void;
 }) {
   const known = new Set((message.sources?.cited ?? []).map((c) => c.n ?? -1));
-  const titleFor = (n: number) => message.sources?.cited.find((c) => c.n === n)?.title ?? "";
+  const { t } = useI18n();
+  const titleFor = (n: number) => {
+    const card = message.sources?.cited.find((c) => c.n === n);
+    return card ? `${t(card.type === "recall" ? "sources.recall" : "sources.complaint")} ${card.source_id}` : "";
+  };
   const withChips = (children: ReactNode): ReactNode => {
     if (typeof children === "string") {
       return knownCitations(splitCitations(children), known).map((part, index) =>
@@ -92,13 +97,13 @@ function ErrorCard({ message, onRetry, onClearFilters }: { message: ChatMessage;
           <div className="text-[15px] font-semibold">{title}</div>
           <p className="text-[13px] text-slate">{text}</p>
           {noRecords ? (
-            <button type="button" className="btn-ink mt-2" onClick={onClearFilters}>
+            <Button className="mt-2" onClick={onClearFilters}>
               {t("error.noRecords.action")}
-            </button>
+            </Button>
           ) : (
-            <button type="button" className="btn-ink mt-2" onClick={onRetry}>
+            <Button className="mt-2" onClick={onRetry}>
               <RotateCcw size={14} aria-hidden="true" /> {t("error.timeout.action")}
-            </button>
+            </Button>
           )}
           {error.trace_id && <div className="font-mono text-[11px] text-muted">{t("error.trace", { id: error.trace_id })}</div>}
         </div>
@@ -151,9 +156,9 @@ function FeedbackBar({ message }: { message: ChatMessage }) {
               {t(`feedback.reason.${reason}`)}
             </button>
           ))}
-          <button type="button" className="btn-ink !px-3 !py-1 !text-[12px]" onClick={() => submit("down", reasons)}>
+          <Button size="sm" onClick={() => submit("down", reasons)}>
             {t("feedback.submit")}
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -212,9 +217,9 @@ export function AssistantMessage({
                 <div className="text-[13px] text-slate">{t("refusal.instead")}</div>
                 <div className="flex flex-wrap gap-2">
                   {suggestions.map((s) => (
-                    <button key={s} type="button" className="btn-outline" onClick={() => onAsk(s)}>
+                    <Button key={s} variant="outline" size="pill" onClick={() => onAsk(s)}>
                       {s}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </div>

@@ -46,7 +46,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
 
   const responseHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
-    if (!HOP_BY_HOP.has(key.toLowerCase()) && key.toLowerCase() !== "content-encoding") responseHeaders.set(key, value);
+    const name = key.toLowerCase();
+    if (HOP_BY_HOP.has(name) || name === "content-encoding") return;
+    // append, not set: several Set-Cookie headers (session + admin) must all reach the browser
+    if (name === "set-cookie") responseHeaders.append(key, value);
+    else responseHeaders.set(key, value);
   });
   responseHeaders.set("x-request-id", requestId);
   if ((upstream.headers.get("content-type") ?? "").includes("text/event-stream")) {

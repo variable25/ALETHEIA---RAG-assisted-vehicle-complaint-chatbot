@@ -1,17 +1,19 @@
 "use client";
 
-import { Database, Layers, LogOut, MessageSquare } from "lucide-react";
+import { Coins, Database, Gauge, Layers, LogOut, MessageSquare } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
-import { Orb } from "@/components/ui";
+import { Orb } from "@/components/common";
 import { adminLogout } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
 const NAV = [
   { href: "/admin", key: "admin.nav.ingestion", icon: Database },
   { href: "/admin/configs", key: "admin.nav.configs", icon: Layers },
+  { href: "/admin/eval", key: "admin.nav.eval", icon: Gauge },
   { href: "/admin/feedback", key: "admin.nav.feedback", icon: MessageSquare },
+  { href: "/admin/costs", key: "admin.nav.cost", icon: Coins },
 ] as const;
 
 export default function AdminLayout({ children }: { children: ReactNode }) {

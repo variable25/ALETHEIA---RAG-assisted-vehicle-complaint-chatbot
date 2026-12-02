@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, Instrument_Serif, JetBrains_Mono } from "next/font/google";
 import type { ReactNode } from "react";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/lib/i18n";
 import "./globals.css";
 
@@ -17,7 +18,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${serif.variable} ${sans.variable} ${mono.variable}`}>
       <body className="bg-canvas font-sans text-ink">
-        <I18nProvider>{children}</I18nProvider>
+        <I18nProvider>
+          <TooltipProvider delayDuration={200}>{children}</TooltipProvider>
+        </I18nProvider>
       </body>
     </html>
   );

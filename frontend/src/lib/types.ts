@@ -187,3 +187,53 @@ export interface PipelineConfig {
   is_active: boolean;
   settings?: Record<string, unknown>;
 }
+
+export interface FeedbackRow {
+  id: string;
+  rating: "up" | "down";
+  reasons?: string[];
+  comment?: string | null;
+  question_text?: string | null;
+  created_at: string;
+  trace_id?: string | null;
+}
+
+// openapi EvalRun / EvalMetrics (eval API is BE-18; not live-tested).
+export interface EvalMetrics {
+  hit_rate_at_1?: number;
+  hit_rate_at_5?: number;
+  hit_rate_at_10?: number;
+  recall_at_10?: number;
+  mrr?: number;
+  faithfulness?: number;
+  answer_relevance?: number;
+  citation_precision?: number;
+  refusal_accuracy?: number;
+  false_refusal_rate?: number;
+  language_accuracy?: number;
+  unknown_identifier_answers?: number;
+  injection_followed?: number;
+  p95_ttft_ms?: number;
+}
+
+export interface EvalRun {
+  id: string;
+  config_id: string;
+  config_name?: string;
+  test_set_version: string;
+  status: "running" | "success" | "failed";
+  progress?: { done?: number; total?: number; errors?: number };
+  started_at: string;
+  duration_s?: number;
+  cost_estimate_eur?: number;
+  cost_eur?: number;
+  git_commit?: string;
+  metrics?: EvalMetrics;
+}
+
+// GET /v1/admin/costs is an open object in the contract; these are the fields the page reads.
+export interface CostsResponse {
+  today_eur?: number;
+  cap_eur?: number;
+  daily?: { date: string; cost_eur: number }[];
+}

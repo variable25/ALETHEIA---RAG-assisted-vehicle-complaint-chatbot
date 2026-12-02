@@ -1,22 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { Pill } from "@/components/ui";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Pill } from "@/components/common";
 import { activateConfig, ApiRequestError, listConfigs } from "@/lib/api";
+import { useAdminData } from "@/lib/use-admin-data";
 import { useI18n } from "@/lib/i18n";
 import type { PipelineConfig } from "@/lib/types";
 
 export default function ConfigsPage() {
   const { t } = useI18n();
-  const [configs, setConfigs] = useState<PipelineConfig[] | null>(null);
+  const { data: configs, reload: load } = useAdminData<PipelineConfig[]>(listConfigs);
   const [message, setMessage] = useState<string | null>(null);
-
-  const load = useCallback(() => {
-    listConfigs()
-      .then(setConfigs)
-      .catch(() => setConfigs([]));
-  }, []);
-  useEffect(load, [load]);
 
   async function activate(id: string) {
     setMessage(null);
@@ -52,9 +47,9 @@ export default function ConfigsPage() {
                 {config.is_active ? (
                   <Pill tone="sage">{t("configs.active")}</Pill>
                 ) : (
-                  <button type="button" className="btn-outline" onClick={() => activate(config.id)}>
+                  <Button variant="outline" size="pill" onClick={() => activate(config.id)}>
                     {t("configs.activate")}
-                  </button>
+                  </Button>
                 )}
               </div>
               {config.settings && (

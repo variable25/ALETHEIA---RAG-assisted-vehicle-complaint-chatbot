@@ -5,7 +5,9 @@ import { useEffect, useState } from "react";
 import { getRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { RecordView as RecordData, SourceCard as Card, SourcesEvent } from "@/lib/types";
-import { Collapsible, formatDate, TypeBadge } from "./ui";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Collapsible, formatDate, TypeBadge } from "./common";
 
 export function CitationChip({
   n,
@@ -22,6 +24,8 @@ export function CitationChip({
 }) {
   const { t } = useI18n();
   return (
+    <Tooltip>
+      <TooltipTrigger asChild>
     <button
       type="button"
       aria-label={t("sources.citationLabel", { n, title })}
@@ -36,6 +40,9 @@ export function CitationChip({
     >
       {n}
     </button>
+      </TooltipTrigger>
+      {title && <TooltipContent>{title}</TooltipContent>}
+    </Tooltip>
   );
 }
 
@@ -204,9 +211,9 @@ export function SourcesPanel({
         ) : (
           <h2 className="font-serif text-[22px] leading-7">{t("sources.title")}</h2>
         )}
-        <button type="button" aria-label={t("sources.close")} onClick={onClose} className="rounded-lg p-1 text-slate hover:bg-sand">
+        <Button variant="ghost" size="sm" aria-label={t("sources.close")} onClick={onClose} className="!p-1">
           <X size={16} aria-hidden="true" />
-        </button>
+        </Button>
       </div>
 
       {openCard ? (
@@ -228,9 +235,9 @@ export function SourcesPanel({
           {none?.suggestions && none.suggestions.length > 0 && onAsk && (
             <div className="mt-3 flex flex-wrap gap-2">
               {none.suggestions.map((s) => (
-                <button key={s} type="button" className="btn-outline" onClick={() => onAsk(s)}>
+                <Button key={s} variant="outline" size="pill" onClick={() => onAsk(s)}>
                   {s}
-                </button>
+                </Button>
               ))}
             </div>
           )}

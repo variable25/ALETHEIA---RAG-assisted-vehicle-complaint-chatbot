@@ -3,7 +3,9 @@
 import { Check } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { Pill, formatDate } from "@/components/ui";
+import { Button } from "@/components/ui/button";
+import { Bars, Donut, Sparkline } from "@/components/charts";
+import { Pill, formatDate } from "@/components/common";
 import { ApiRequestError, cancelIngestionRun, listIngestionRuns, startIngestionRun } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { IngestionRun, IngestionStage } from "@/lib/types";
@@ -131,13 +133,13 @@ export default function IngestionPage() {
           <p className="text-slate">{t("ingestion.subtitle")}</p>
         </div>
         {running ? (
-          <button type="button" className="btn-outline" disabled={cancelAsked} onClick={cancel}>
+          <Button variant="outline" size="pill" disabled={cancelAsked} onClick={cancel}>
             {t("ingestion.cancel")}
-          </button>
+          </Button>
         ) : (
-          <button type="button" className="btn-oxblood" onClick={start}>
+          <Button variant="oxblood" onClick={start}>
             {t("ingestion.start")}
-          </button>
+          </Button>
         )}
       </header>
 
@@ -178,6 +180,33 @@ export default function IngestionPage() {
             <Kpi label={t("ingestion.kpi.embeddings")} value={number(counts?.embeddings, language)} />
             <Kpi label={t("ingestion.kpi.tokens")} value={number(current.tokens, language)} />
             <Kpi label={t("ingestion.kpi.cost")} value={`€${(current.cost_eur ?? 0).toFixed(2)}`} />
+          </section>
+
+          <section className="grid gap-3 md:grid-cols-2">
+            <div className="tile">
+              <h2 className="mb-2 text-[14px] font-semibold">{t("ingestion.outcome")}</h2>
+              <Donut
+                caption={t("ingestion.kpi.read")}
+                centre={number(counts?.read, language)}
+                data={[
+                  { label: t("ingestion.kpi.inserted"), value: counts?.inserted ?? 0 },
+                  { label: t("ingestion.kpi.updated"), value: counts?.updated ?? 0 },
+                  { label: t("ingestion.kpi.unchanged"), value: counts?.unchanged ?? 0 },
+                  { label: t("ingestion.kpi.rejected"), value: counts?.rejected ?? 0 },
+                ]}
+              />
+            </div>
+            <div className="tile">
+              <h2 className="mb-2 text-[14px] font-semibold">{t("ingestion.stageTime")}</h2>
+              <Bars
+                data={(current.stages ?? []).filter((s) => s.seconds !== undefined).map((s) => ({ label: t(`ingestion.stage.${s.name}`), value: s.seconds ?? 0 }))}
+                format={(v) => `${v.toFixed(0)} s`}
+              />
+              <div className="mt-3 flex items-center gap-3 text-[12px] text-slate">
+                {t("ingestion.trend")}
+                <Sparkline label={t("ingestion.trend")} values={[...runs].reverse().map((r) => r.counts?.read ?? 0)} />
+              </div>
+            </div>
           </section>
 
           {attention.length > 0 && (

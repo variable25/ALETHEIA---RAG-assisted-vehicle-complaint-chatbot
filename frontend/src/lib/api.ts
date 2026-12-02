@@ -10,6 +10,9 @@ import type {
   RecordView,
   ConversationSummary,
   ChatMessage,
+  CostsResponse,
+  EvalRun,
+  FeedbackRow,
 } from "./types";
 
 /** Every call goes to /api/* (Next.js route handlers), never to the backend directly (C-04). */
@@ -39,8 +42,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiRequestError(response.status, body);
   }
-  if (response.status === 204) return undefined as T;
-  return (await response.json()) as T;
+  // 201/202/204 may carry no body (feedback, cancel, login): never parse an empty body.
+  const text = await response.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
 }
 
 export interface ChatParams {
@@ -112,4 +117,13 @@ export const startIngestionRun = (scope: { makes?: string[] | string; year_from?
 export const cancelIngestionRun = (id: string) =>
   request<void>(`/admin/ingestion-runs/${id}/cancel`, { method: "POST" });
 export const listConfigs = () => request<PipelineConfig[]>("/admin/configs");
+export const listFeedback = (params: { rating?: "up" | "down"; reason?: string } = {}) => {
+  const query = new URLSearchParams();
+  if (params.rating) query.set("rating", params.rating);
+  if (params.reason) query.set("reason", params.reason);
+  const qs = query.toString();
+  return request<FeedbackRow[]>(`/admin/feedback${qs ? `?${qs}` : ""}`);
+};
+export const listEvalRuns = () => request<EvalRun[]>("/admin/eval-runs");
+export const getCosts = () => request<CostsResponse>("/admin/costs");
 export const activateConfig = (id: string) => request<void>(`/admin/configs/${id}/activate`, { method: "POST" });

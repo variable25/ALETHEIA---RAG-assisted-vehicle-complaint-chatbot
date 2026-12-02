@@ -2,6 +2,9 @@
 
 import { ArrowUp, Filter as FilterIcon, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { getFilters } from "@/lib/api";
 import { describeFilters } from "@/lib/citations";
 import { useI18n } from "@/lib/i18n";
@@ -10,7 +13,7 @@ import type { Filters, FilterOptions } from "@/lib/types";
 const MAX_CHARS = 1000;
 const MAX_LINES = 6;
 
-function FilterMenu({ filters, onChange, onClose }: { filters: Filters; onChange: (f: Filters) => void; onClose: () => void }) {
+function FilterMenu({ filters, onChange }: { filters: Filters; onChange: (f: Filters) => void }) {
   const { t } = useI18n();
   const [options, setOptions] = useState<FilterOptions>({});
   useEffect(() => {
@@ -18,21 +21,32 @@ function FilterMenu({ filters, onChange, onClose }: { filters: Filters; onChange
   }, [filters.make]);
   const years = options.years?.map((y) => Number(y.value)).sort() ?? [2019, 2020, 2021, 2022, 2023, 2024, 2025];
   const label = (o: { label: string; count: number }) => `${o.label} (${o.count})`;
+  const select = "mt-1 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px] disabled:opacity-50";
   return (
-    <div role="dialog" aria-label={t("filter.title")} className="absolute bottom-full left-0 z-20 mb-2 w-[320px] space-y-3 rounded-card border border-line bg-surface p-4 shadow-soft"
-      onKeyDown={(event) => event.key === "Escape" && onClose()}>
-      <label className="block text-[12px] font-medium text-slate">
-        {t("filter.make")}
-        <select className="mt-1 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px]" value={filters.make ?? ""}
-          onChange={(e) => onChange({ ...filters, make: e.target.value || undefined, model: undefined })}>
-          <option value="">{t("filter.any")}</option>
-          {options.makes?.map((o) => <option key={o.value} value={o.value}>{label(o)}</option>)}
-        </select>
-      </label>
+    <div className="space-y-3">
+      <div>
+        <div className="text-[12px] font-medium text-slate">{t("filter.make")}</div>
+        <Command className="mt-1 border border-line" label={t("filter.make")}>
+          <CommandInput placeholder={t("filter.searchMake")} aria-label={t("filter.make")} />
+          <CommandList>
+            <CommandEmpty className="px-2 py-1 text-[12px] text-muted">{t("filter.noMatch")}</CommandEmpty>
+            {options.makes?.map((o) => (
+              <CommandItem
+                key={o.value}
+                value={o.label}
+                aria-selected={filters.make === o.value}
+                onSelect={() => onChange({ ...filters, make: filters.make === o.value ? undefined : o.value, model: undefined })}
+              >
+                <span className={filters.make === o.value ? "font-semibold text-terracotta" : ""}>{o.label}</span>
+                <span className="text-[11px] text-muted">{o.count}</span>
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+      </div>
       <label className="block text-[12px] font-medium text-slate">
         {t("filter.model")}
-        <select disabled={!filters.make} className="mt-1 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px] disabled:opacity-50" value={filters.model ?? ""}
-          onChange={(e) => onChange({ ...filters, model: e.target.value || undefined })}>
+        <select disabled={!filters.make} className={select} value={filters.model ?? ""} onChange={(e) => onChange({ ...filters, model: e.target.value || undefined })}>
           <option value="">{t("filter.any")}</option>
           {options.models?.map((o) => <option key={o.value} value={o.value}>{label(o)}</option>)}
         </select>
@@ -41,8 +55,7 @@ function FilterMenu({ filters, onChange, onClose }: { filters: Filters; onChange
         {(["year_from", "year_to"] as const).map((key) => (
           <label key={key} className="block text-[12px] font-medium text-slate">
             {t(key === "year_from" ? "filter.yearFrom" : "filter.yearTo")}
-            <select className="mt-1 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px]" value={filters[key] ?? ""}
-              onChange={(e) => onChange({ ...filters, [key]: e.target.value ? Number(e.target.value) : undefined })}>
+            <select className={select} value={filters[key] ?? ""} onChange={(e) => onChange({ ...filters, [key]: e.target.value ? Number(e.target.value) : undefined })}>
               <option value="">{t("filter.any")}</option>
               {years.map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
@@ -68,9 +81,9 @@ function FilterMenu({ filters, onChange, onClose }: { filters: Filters; onChange
           })}
         </div>
       </div>
-      <button type="button" className="text-[12px] font-medium text-terracotta underline" onClick={() => onChange({})}>
+      <Button variant="link" size="sm" className="!p-0 !text-[12px]" onClick={() => onChange({})}>
         {t("filter.clear")}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -92,7 +105,6 @@ export function Composer({
 }) {
   const { t } = useI18n();
   const [text, setText] = useState("");
-  const [menuOpen, setMenuOpen] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
 
   // 1 line grows to 6 lines, then scrolls (FR-UI-02).
@@ -136,9 +148,16 @@ export function Composer({
           }}
         />
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button type="button" className="btn-outline" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
-            <FilterIcon size={13} aria-hidden="true" /> {t("chat.filter")}
-          </button>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="pill">
+                <FilterIcon size={13} aria-hidden="true" /> {t("chat.filter")}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent aria-label={t("filter.title")}>
+              <FilterMenu filters={filters} onChange={onFiltersChange} />
+            </PopoverContent>
+          </Popover>
           {chips.map((chip) => (
             <span key={chip.key} className="inline-flex items-center gap-1 rounded-full bg-sand px-2.5 py-1 text-[12px] text-cocoa">
               {chip.label}
@@ -152,17 +171,16 @@ export function Composer({
             <span className={`text-[12px] ${tooLong ? "text-brick" : "text-muted"}`}>{t("chat.counter", { n: text.length })}</span>
           )}
           {streaming ? (
-            <button type="button" aria-label={t("chat.stop")} className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-oxblood text-surface" onClick={onStop}>
+            <Button variant="oxblood" size="icon" aria-label={t("chat.stop")} onClick={onStop}>
               <Square size={13} fill="currentColor" aria-hidden="true" />
-            </button>
+            </Button>
           ) : (
-            <button type="button" aria-label={t("chat.send")} disabled={!canSend} className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-oxblood text-surface disabled:opacity-40" onClick={submit}>
+            <Button variant="oxblood" size="icon" aria-label={t("chat.send")} disabled={!canSend} onClick={submit}>
               <ArrowUp size={16} aria-hidden="true" />
-            </button>
+            </Button>
           )}
         </div>
       </div>
-      {menuOpen && <FilterMenu filters={filters} onChange={onFiltersChange} onClose={() => setMenuOpen(false)} />}
     </div>
   );
 }

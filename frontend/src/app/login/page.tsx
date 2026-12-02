@@ -2,7 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { Orb } from "@/components/ui";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Orb } from "@/components/common";
 import { adminLogin, ApiRequestError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
@@ -49,15 +51,15 @@ export default function LoginPage() {
         )}
         <label className="block text-[13px] font-medium text-slate">
           {t("login.username")}
-          <input className="mt-1 w-full rounded-[14px] border border-line bg-surface px-3 py-2.5 text-[15px]" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
+          <Input className="mt-1" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
         </label>
         <label className="block text-[13px] font-medium text-slate">
           {t("login.password")}
-          <input className="mt-1 w-full rounded-[14px] border border-line bg-surface px-3 py-2.5 text-[15px]" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <Input className="mt-1" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </label>
-        <button type="submit" disabled={busy} className="btn-oxblood w-full !rounded-[14px] !py-3">
+        <Button type="submit" variant="oxblood" disabled={busy} className="w-full !rounded-[14px] !py-3">
           {t("login.signIn")}
-        </button>
+        </Button>
       </form>
     </main>
   );

@@ -6,7 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer } from "@/components/composer";
 import { AssistantMessage, UserBubble } from "@/components/messages";
 import { SourcesPanel } from "@/components/sources";
-import { Orb, formatDate } from "@/components/ui";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { Orb, formatDate } from "@/components/common";
 import {
   deleteConversation,
   getConversation,
@@ -49,6 +52,8 @@ export default function ChatPage() {
   const [activeN, setActiveN] = useState<number | null>(null);
   const [coverage, setCoverage] = useState<string>("");
   const abort = useRef<AbortController | null>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const wideScreen = useMediaQuery("(min-width: 1280px)");
   const bottom = useRef<HTMLDivElement>(null);
   const lastQuestion = useRef<string>("");
 
@@ -172,6 +177,19 @@ export default function ChatPage() {
 
   const empty = messages.length === 0;
   const showPanel = panelOpen && canShowPanel;
+
+  // Esc closes the inline panel; focus goes back to the toggle (design-spec 6). The drawer (Sheet) handles its own Esc.
+  useEffect(() => {
+    if (!showPanel || !wideScreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setPanelOpen(false);
+        toggleRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showPanel, wideScreen]);
   const greeting = useMemo(() => t("empty.greeting"), [t]);
 
   return (
@@ -181,9 +199,9 @@ export default function ChatPage() {
           <Orb size={26} />
           <span className="font-serif text-[22px]">{t("brand")}</span>
         </div>
-        <button type="button" className="btn-ink w-full !rounded-xl" onClick={startNew}>
+        <Button className="w-full" onClick={startNew}>
           <Plus size={15} aria-hidden="true" /> {t("chat.newConversation")}
-        </button>
+        </Button>
         <div className="overline">{t("chat.recent")}</div>
         <ul className="flex-1 space-y-1 overflow-y-auto">
           {conversations.length === 0 && <li className="text-[13px] text-muted">{t("chat.noConversations")}</li>}
@@ -207,10 +225,20 @@ export default function ChatPage() {
             </li>
           ))}
         </ul>
-        <div className="flex items-center justify-between text-[12px] text-cocoa">
-          <button type="button" className="underline" onClick={() => setLanguage(language === "en" ? "de" : "en")}>
-            {language === "en" ? "Deutsch" : "English"}
-          </button>
+        <div className="space-y-2 text-[12px] text-cocoa">
+          <div role="group" aria-label={t("chat.language")} className="flex rounded-full bg-canvas p-0.5">
+            {(["en", "de"] as const).map((code) => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={language === code}
+                onClick={() => setLanguage(code)}
+                className={`flex-1 rounded-full px-3 py-1 text-[12px] font-semibold ${language === code ? "bg-surface text-ink shadow-soft" : "text-cocoa"}`}
+              >
+                {code.toUpperCase()}
+              </button>
+            ))}
+          </div>
           <span className="flex gap-3">
             <Link href="/privacy" className="underline">{t("privacy.title")}</Link>
             <Link href="/admin" className="underline">{t("admin.title")}</Link>
@@ -224,9 +252,9 @@ export default function ChatPage() {
             {conversations.find((c) => c.id === conversationId)?.title ?? ""}
           </h1>
           {canShowPanel && (
-            <button type="button" className="btn-outline" aria-pressed={showPanel} onClick={() => setPanelOpen(!panelOpen)}>
+            <Button ref={toggleRef} variant="outline" size="pill" aria-pressed={showPanel} onClick={() => setPanelOpen(!panelOpen)}>
               <PanelRight size={14} aria-hidden="true" /> {t("chat.sourcesToggle", { n: sourceCount })}
-            </button>
+            </Button>
           )}
         </header>
 
@@ -237,9 +265,9 @@ export default function ChatPage() {
               <h2 className="font-serif text-[44px] leading-[52px]">{greeting}</h2>
               <div className="flex flex-wrap justify-center gap-2">
                 {["empty.suggestion1", "empty.suggestion2", "empty.suggestion3"].map((key) => (
-                  <button key={key} type="button" className="btn-outline" onClick={() => send(t(key))}>
+                  <Button key={key} variant="outline" size="pill" onClick={() => send(t(key))}>
                     {t(key)}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -270,8 +298,8 @@ export default function ChatPage() {
         <footer className="text-center text-[12px] text-muted">{coverage}</footer>
       </main>
 
-      {showPanel && panelSources && (
-        <div className="fixed inset-y-0 right-0 z-30 w-full max-w-[432px] shadow-soft xl:static xl:z-auto xl:w-[432px] xl:max-w-none xl:shrink-0 xl:shadow-none">
+      {showPanel && panelSources && (() => {
+        const panel = (
           <SourcesPanel
             sources={panelSources}
             activeN={activeN}
@@ -282,8 +310,25 @@ export default function ChatPage() {
             onBack={() => setOpenCard(null)}
             onAsk={send}
           />
-        </div>
-      )}
+        );
+        return wideScreen ? (
+          <div className="w-[432px] shrink-0">{panel}</div>
+        ) : (
+          <Sheet open onOpenChange={(open) => !open && setPanelOpen(false)}>
+            <SheetContent
+              aria-describedby={undefined}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                toggleRef.current?.focus();
+              }}
+            >
+              <SheetTitle className="sr-only">{t("sources.title")}</SheetTitle>
+              <SheetDescription className="sr-only">{t("sources.noneText")}</SheetDescription>
+              {panel}
+            </SheetContent>
+          </Sheet>
+        );
+      })()}
     </div>
   );
 }
