@@ -143,7 +143,7 @@ def test_FR_ING_03_taxonomy_has_at_most_20_values_plus_other() -> None:
 
 
 def test_FR_ING_03_taxonomy_version_present() -> None:
-    assert load_component_taxonomy().version == "v1"
+    assert load_component_taxonomy().version == "v1.2"
 
 
 def test_FR_ING_03_every_rule_target_is_a_declared_taxonomy_value() -> None:
@@ -282,7 +282,7 @@ def test_FR_ING_04_deny_list_file_is_canonical_uppercase_without_duplicates() ->
 
 
 def test_FR_ING_04_deny_list_version_present() -> None:
-    assert load_make_deny_list().version == "v1"
+    assert load_make_deny_list().version == "v1.1"
 
 
 def test_FR_ING_04_loader_rejects_duplicate_and_unversioned_files(tmp_path: Path) -> None:
