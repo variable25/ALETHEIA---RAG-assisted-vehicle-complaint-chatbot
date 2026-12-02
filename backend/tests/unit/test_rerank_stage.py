@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import yaml
 from aletheia_api.retrieval.models import ChunkSource, RetrievalSettings, ScoredChunk
-from aletheia_api.retrieval.rerank import RerankStage, create_reranker
+from aletheia_api.retrieval.rerank import VEHICLES_SEPARATOR, RerankStage, create_reranker
 from aletheia_model import BgeReranker, Scored
 from pydantic import ValidationError
 
@@ -443,3 +443,45 @@ def test_FR_RET_02_config_key_retrieval_mode_and_the_short_name_both_work() -> N
     assert RetrievalSettings.model_validate({"retrieval_mode": "fts"}).mode == "fts"
     assert RetrievalSettings.model_validate({"mode": "vector"}).mode == "vector"
     assert RetrievalSettings.model_validate({"generation_model": "ignored-here"}).mode == "hybrid"
+
+
+# --- the reranker reads the full vehicle list of recalls (config rerank_vehicle_list) ------------
+
+
+def _lines(ids: list[str]) -> dict[str, str]:
+    return {i: f"LIST-{i}" for i in ids if i != "recall:R2"}
+
+
+async def test_FR_RET_03_vehicle_list_is_added_to_recall_texts_when_the_config_says_so() -> None:
+    fake = FakeReranker()
+    stage = RerankStage(fake, vehicle_lines=_lines)  # type: ignore[arg-type]
+    await stage.run("q", candidates(3), cfg(rerank_vehicle_list=True))
+    docs = fake.calls[0][1]
+    assert docs[0] == "text 1" + VEHICLES_SEPARATOR + "LIST-recall:R1"
+    assert docs[1] == "text 2"  # no list known for this record: text unchanged
+    assert docs[2].endswith("LIST-recall:R3")
+
+
+async def test_FR_RET_03_vehicle_list_is_not_used_when_the_config_is_off() -> None:
+    fake = FakeReranker()
+    stage = RerankStage(fake, vehicle_lines=_lines)  # type: ignore[arg-type]
+    await stage.run("q", candidates(3), cfg())
+    assert fake.calls[0][1] == ["text 1", "text 2", "text 3"]
+
+
+async def test_FR_RET_03_a_failing_vehicle_lookup_does_not_break_reranking() -> None:
+    def broken(ids: list[str]) -> dict[str, str]:
+        raise RuntimeError("db down")
+
+    fake = FakeReranker()
+    stage = RerankStage(fake, vehicle_lines=broken)  # type: ignore[arg-type]
+    result = await stage.run("q", candidates(3), cfg(rerank_vehicle_list=True))
+    assert result.reranked is True
+    assert fake.calls[0][1] == ["text 1", "text 2", "text 3"]
+
+
+def test_FR_RET_03_answer_sources_defaults_to_all_and_stays_within_1_to_10() -> None:
+    assert RetrievalSettings().answer_sources is None
+    assert RetrievalSettings(answer_sources=4).answer_sources == 4
+    with pytest.raises(ValidationError):
+        RetrievalSettings(answer_sources=0)

@@ -182,7 +182,7 @@ def test_SRS_6_4_reranker_loads_lazily_once_and_returns_raw_logits(monkeypatch: 
 def test_SRS_6_4_reranker_load_failures_are_mapped(
     monkeypatch: pytest.MonkeyPatch, error: Exception, expected: type[Exception]
 ) -> None:
-    def broken(repo: str, device: str, max_length: int) -> None:
+    def broken(repo: str, device: str, max_length: int, **options: object) -> None:
         raise error
 
     module = types.ModuleType("sentence_transformers")
@@ -225,3 +225,26 @@ def test_NFR_AVL_02_reranker_non_finite_score_raises_rerank_error(bad: float) ->
 
     with pytest.raises(RerankError, match="non-finite"):
         BgeReranker(device="cpu", model=Bad()).rerank("q", ["a", "b"], top_n=2)
+
+
+def test_SRS_6_4_reranker_uses_half_precision_on_a_gpu_and_float32_on_a_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options_seen: list[dict[str, object]] = []
+
+    def factory(repo: str, device: str, max_length: int, **options: object) -> object:
+        options_seen.append({"device": device, **options})
+
+        class Encoder:
+            def predict(self, pairs: list[tuple[str, str]], **kwargs: object) -> list[float]:
+                return [0.0 for _ in pairs]
+
+        return Encoder()
+
+    module = types.ModuleType("sentence_transformers")
+    module.CrossEncoder = factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    BgeReranker(device="cuda").rerank("q", ["d1"], top_n=1)
+    BgeReranker(device="cpu").rerank("q", ["d1"], top_n=1)
+    assert options_seen[0] == {"device": "cuda", "model_kwargs": {"torch_dtype": "float16"}}
+    assert options_seen[1] == {"device": "cpu"}
