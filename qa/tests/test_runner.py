@@ -205,3 +205,16 @@ def test_FR_EVAL_02_a_run_where_every_question_failed_meets_no_target() -> None:
     ]
     summary = summarise(TESTSET.subset(["Q1"]), failed)
     assert not any(check_targets(summary).values())
+
+
+def test_FR_EVAL_02_a_daily_rate_limit_fails_the_question_at_once_instead_of_waiting() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(429, headers={"retry-after": "10045"}, json={"error": {}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = asyncio.run(run_testset(TESTSET.subset(["Q1"]), "http://api", client=client))
+    assert calls["n"] == 1
+    assert results[0].status == "failed" and "rate_limited" in (results[0].error or "")

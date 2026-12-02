@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+from aletheia_qa.evals.judged import judge_results, ollama_complete, records_from_api
 from aletheia_qa.evals.runner import (
     DEFAULT_PARALLEL,
     check_targets,
@@ -26,9 +27,28 @@ from aletheia_qa.evals.runner import (
 from aletheia_qa.evals.testset import load_testset
 
 
+def rejudge(args: argparse.Namespace) -> int:
+    """Judge the stored answers of a run again (the run file itself stays read-only and unchanged)."""
+    import os
+
+    from aletheia_qa.evals.runner import QuestionResult
+
+    document = json.loads(args.rejudge.read_text(encoding="utf-8"))
+    names = QuestionResult.__dataclass_fields__
+    results = [QuestionResult(**{k: v for k, v in row.items() if k in names}) for row in document["results"]]
+    model = args.judge_model or os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
+    url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+    judged = judge_results(ollama_complete(url, model), results, records_from_api(args.base_url))
+    out = args.rejudge.with_suffix(".judge.json")
+    out.write_text(json.dumps({"judge": judged, "model": model}, indent=2), encoding="utf-8")
+    print(json.dumps(judged, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run an Aletheia evaluation.")
-    parser.add_argument("--testset", type=Path, required=True)
+    parser.add_argument("--rejudge", type=Path, help="score the answers of a stored run again, no API needed")
+    parser.add_argument("--testset", type=Path, required=False)
     parser.add_argument("--base-url", default="http://localhost:8000")
     parser.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL)
     parser.add_argument("--ids", nargs="*", help="run only these question IDs")
@@ -44,9 +64,18 @@ def main(argv: list[str] | None = None) -> int:
         metavar="KEY=VALUE",
         help="extra run facts to store (config_id, config_version, models, prompt_versions ...), repeatable",
     )
+    parser.add_argument("--judge", choices=["none", "ollama"], default="none", help="judge-based metrics")
+    parser.add_argument(
+        "--judge-model", default=None, help="Ollama model for the judge (default OLLAMA_CHAT_MODEL)"
+    )
+    parser.add_argument("--ollama-url", default=None)
     args = parser.parse_args(argv)
     meta = dict(item.split("=", 1) for item in args.meta if "=" in item)
 
+    if args.rejudge:
+        return rejudge(args)
+    if args.testset is None:
+        parser.error("--testset is required")
     testset = load_testset(args.testset)
     if args.ids:
         testset = testset.subset(args.ids)
@@ -57,15 +86,25 @@ def main(argv: list[str] | None = None) -> int:
     started, clock = now(), time.monotonic()
     results = asyncio.run(run_testset(testset, args.base_url, parallel=args.parallel))
     duration = time.monotonic() - clock
+    judged = None
+    if args.judge == "ollama":
+        import os
+
+        model = args.judge_model or os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
+        url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+        judged = judge_results(ollama_complete(url, model), results, records_from_api(args.base_url))
     path = store_run(
         args.out,
         testset,
         results,
+        judged=judged,
         config={"name": args.config_name, "base_url": args.base_url, **meta},
         started=started,
         duration_seconds=duration,
     )
     summary = summarise(testset, results)
+    if judged:
+        summary["judge"] = judged
     print(json.dumps({"run": str(path), "summary": summary, "targets": check_targets(summary)}, indent=2))
     if args.smoke:
         ok, problems = smoke_gate(summary, results)

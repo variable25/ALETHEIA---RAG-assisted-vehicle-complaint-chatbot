@@ -39,3 +39,10 @@ def test_FR_EVAL_05_calibration_accepts_at_80_percent_agreement() -> None:
     assert calibrate(labels, {**good, "a3": None}).accepted is False
     with pytest.raises(ValueError):
         calibrate({}, {})
+
+
+def test_FR_EVAL_04_a_marker_after_the_full_stop_belongs_to_the_sentence_before_it() -> None:
+    from aletheia_qa.judge.judge import cited_sentences
+
+    answer = "The hose leaks. [1] The fix is free. [2][3] Nothing else."
+    assert cited_sentences(answer) == [("The hose leaks.", [1]), ("The fix is free.", [2, 3])]

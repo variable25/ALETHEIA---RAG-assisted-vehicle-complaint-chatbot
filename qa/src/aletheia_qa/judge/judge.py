@@ -30,7 +30,9 @@ List how many claims the answer makes and how many of them the sources support.
 Reply with one JSON object: {{"claims": <int>, "supported": <int>}}"""
 
 _JSON = re.compile(r"\{.*?\}", re.DOTALL)
-_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_SENTENCE = re.compile(
+    r"(?<=[.!?])\s+(?!\[\d)|(?<=\])\s+(?=[A-ZÄÖÜ])"
+)  # a marker after the full stop stays with its sentence
 _MARKER = re.compile(r"\[(\d{1,2})\]")
 
 
