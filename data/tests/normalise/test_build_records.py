@@ -532,19 +532,30 @@ def test_NFR_PRIV_03_scrub_hook_runs_before_body_text_and_hash_are_built(
     assert "555-1234" not in complaint.body_text
     assert "555-1234" not in recall.body_text
     assert recall.remedy == "Call [removed] for help."
-    plain = RecordBuilder(normaliser, ScopeFilter()).build_complaint(
+    plain = RecordBuilder(normaliser, ScopeFilter(), scrub=lambda text: text).build_complaint(
         parsed_complaint(narrative="Mail john@example.com or call 555-1234 about it."), provenance
     )
     assert plain is not None
     assert plain.content_hash != complaint.content_hash
 
 
-def test_NFR_PRIV_03_default_scrub_hook_is_the_identity(
-    make_builder: BuilderFactory, parsed_complaint: ComplaintFactory, provenance: Provenance
+def test_NFR_PRIV_03_default_scrubber_removes_pii_and_counts_it(
+    make_builder: BuilderFactory,
+    parsed_complaint: ComplaintFactory,
+    parsed_recall: RecallFactory,
+    provenance: Provenance,
 ) -> None:
-    complaint = make_builder().build_complaint(parsed_complaint(narrative="Call 555-1234."), provenance)
+    builder = make_builder()
+    complaint = builder.build_complaint(
+        parsed_complaint(narrative="Mail jo@example.com or call (555) 234-5678."), provenance
+    )
+    recall = builder.build_recall(parsed_recall(remedy="Phone: 800-555-0199."), provenance)
     assert complaint is not None
-    assert complaint.narrative == "Call 555-1234."
+    assert recall is not None
+    assert complaint.narrative == "Mail [removed] or call [removed]."
+    assert "[removed]" in recall.remedy
+    assert "example.com" not in complaint.body_text
+    assert builder.stats.pii_replacements == 3
 
 
 # ---------------------------------------------------------------- end to end over the fixture files

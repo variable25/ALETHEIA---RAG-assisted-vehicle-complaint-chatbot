@@ -53,7 +53,8 @@ vehicle keys and raw component strings. The hash therefore changes whenever the 
 change, which is what "unchanged" means for the report; it does not depend on display values or on the
 taxonomy. Re-embedding is only needed when ``body_text`` itself changed (see the report's open points).
 
-**PII.** :data:`scrub_text` is called on every free-text field before anything is built (DATA-06).
+**PII.** The scrubber (``scrub.PiiScrubber`` unless a hook is passed) is called on every free-text field
+before anything is built (DATA-06); its running count is ``BuildStats.pii_replacements``.
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ from .parse_common import ParsedVehicle, RejectedRow
 from .parse_complaints import ParsedComplaint
 from .parse_recalls import ParsedRecall
 from .scope import ScopeFilter
-from .scrub import Scrubber, scrub_text
+from .scrub import PiiScrubber, Scrubber
 
 TITLE_MAX_LENGTH: Final = 120
 TITLE_MAX_COMPONENTS: Final = 2
@@ -114,6 +115,7 @@ class BuildStats:
     records_out_of_scope: int = 0
     records_invalid: int = 0
     vehicles_dropped: int = 0
+    pii_replacements: int = 0
     unmapped_components: Counter[str] = field(default_factory=lambda: Counter[str]())
     rejected: list[RejectedRow] = field(default_factory=lambda: [])
 
@@ -236,12 +238,20 @@ class RecordBuilder:
         normaliser: Normaliser,
         scope_filter: ScopeFilter,
         *,
-        scrub: Scrubber = scrub_text,
+        scrub: Scrubber | None = None,
     ) -> None:
         self.normaliser = normaliser
         self.scope_filter = scope_filter
-        self.scrub = scrub
+        self._pii = PiiScrubber() if scrub is None else None
+        self._scrub: Scrubber = scrub if scrub is not None else self._pii or PiiScrubber()
         self.stats = BuildStats()
+
+    def scrub(self, text: str) -> str:
+        """Scrub one free-text field (NFR-PRIV-03); the default scrubber's count goes into the stats."""
+        scrubbed = self._scrub(text)
+        if self._pii is not None:
+            self.stats.pii_replacements = self._pii.replacements
+        return scrubbed
 
     # -- shared steps ---------------------------------------------------------------------------
 
