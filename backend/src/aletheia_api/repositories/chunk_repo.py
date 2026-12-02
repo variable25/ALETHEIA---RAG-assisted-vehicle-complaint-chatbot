@@ -63,13 +63,27 @@ _SET_HNSW = sql.SQL(
        set_config('hnsw.max_scan_tuples', %(max_scan_tuples)s, true)"""
 )
 
+# D-33: in the vector query the filter must be a correlated EXISTS. With ``IN (SELECT record_id FROM
+# allowed)`` the planner hash-joins and sorts every vector and skips the HNSW index. With EXISTS it probes
+# each candidate the index returns, and the iterative scan goes on until k rows pass the filter.
+_VECTOR_FILTER = sql.SQL(
+    """AND EXISTS (
+      SELECT 1 FROM record_vehicles v
+      WHERE v.record_id = ch.record_id
+        AND (%(make)s::text IS NULL OR v.make = %(make)s::text)
+        AND (%(model)s::text IS NULL OR v.model = %(model)s::text)
+        AND v.model_year BETWEEN coalesce(%(year_from)s::int, 1950) AND coalesce(%(year_to)s::int, 2100)
+        AND (%(components)s::text[] IS NULL OR EXISTS (SELECT 1 FROM record_components c
+             WHERE c.record_id = v.record_id AND c.component = ANY(%(components)s::text[]))))"""
+)
+
 _VECTOR = sql.SQL(
-    """WITH {allowed_cte} relaxed AS MATERIALIZED (
+    """WITH relaxed AS MATERIALIZED (
   SELECT ch.id, ch.record_id, ch.text, ch.start_offset, ch.end_offset,
          e.vector <=> %(qvec)s::halfvec(1024) AS distance
   FROM embeddings e JOIN chunks ch ON ch.id = e.chunk_id
   WHERE e.embedding_model = %(model_id)s AND ch.chunking_strategy = %(strategy)s
-    {in_allowed}
+    {vector_filter}
   ORDER BY {order_by}
   LIMIT %(k)s
 )
@@ -199,12 +213,12 @@ class ChunkRepository:
             "k": k,
         }
         if filters.is_empty:
-            allowed_cte, in_allowed = _NO_SQL, _NO_SQL
+            vector_filter = _NO_SQL
         else:
-            allowed_cte, in_allowed = sql.Composed([_ALLOWED_DEF, sql.SQL(",")]), _IN_ALLOWED
+            vector_filter = _VECTOR_FILTER
             params.update(_filter_params(filters))
-        indexed = _VECTOR.format(allowed_cte=allowed_cte, in_allowed=in_allowed, order_by=_ORDER_INDEXED)
-        exact = _VECTOR.format(allowed_cte=allowed_cte, in_allowed=in_allowed, order_by=_ORDER_EXACT)
+        indexed = _VECTOR.format(vector_filter=vector_filter, order_by=_ORDER_INDEXED)
+        exact = _VECTOR.format(vector_filter=vector_filter, order_by=_ORDER_EXACT)
         # set_config(..., true) is SET LOCAL as a function, so the values can be bound parameters.
         settings = {"ef_search": str(int(ef_search)), "max_scan_tuples": str(int(max_scan_tuples))}
         with translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
