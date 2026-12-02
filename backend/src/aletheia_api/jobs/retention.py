@@ -43,7 +43,7 @@ async def run_forever(
     interval: float = DAY_SECONDS,
     retry: float = RETRY_SECONDS,
 ) -> None:
-    """Run daily until cancelled. ``get_retention`` is called per run, so the app starts without a database."""
+    """Run daily until cancelled. ``get_retention`` is called per run: no database needed at start."""
     await asyncio.sleep(first_delay)
     while True:
         try:

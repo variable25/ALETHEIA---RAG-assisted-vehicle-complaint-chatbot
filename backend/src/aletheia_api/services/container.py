@@ -11,7 +11,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, cast
 
-from aletheia_model import BgeM3Embedder, LLMClient, NoopTracer, OllamaChat
+from aletheia_model import (
+    BgeM3Embedder,
+    LangfuseTracer,
+    LLMClient,
+    MistralChat,
+    NoopTracer,
+    OllamaChat,
+)
+from aletheia_model.interfaces import Tracer
 from fastapi import FastAPI
 
 from aletheia_api.generation.answer import AnswerGenerator
@@ -22,6 +30,7 @@ from aletheia_api.generation.translate import QuestionTranslator
 from aletheia_api.platform.admin_auth import AdminAuth
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
+from aletheia_api.platform.request_id import get_request_id, get_trace_id
 from aletheia_api.platform.settings import Settings
 from aletheia_api.repositories.chunk_repo import ChunkRepository
 from aletheia_api.repositories.config_repo import ConfigRepository
@@ -47,6 +56,19 @@ class Resources:
     services: dict[str, Any]
 
 
+def build_tracer(settings: Settings) -> Tracer:
+    """Langfuse when both keys are set, otherwise no tracing. Spans carry the request's trace ID."""
+    secret = settings.langfuse_secret_key.get_secret_value()
+    if not settings.langfuse_public_key or not secret:
+        return NoopTracer()
+    return LangfuseTracer(
+        settings.langfuse_public_key,
+        secret,
+        settings.langfuse_host,
+        trace_id=lambda: get_trace_id() or get_request_id(),
+    )
+
+
 def build_resources(settings: Settings) -> Resources:
     config = load_pipeline_config(settings.active_config, settings.config_dir)
     pool = create_pool(settings)
@@ -58,9 +80,14 @@ def build_resources(settings: Settings) -> Resources:
     # The reranker object is always built (it loads its model on first use); the config's reranker_on
     # decides per question whether it is used, so activating another config needs no restart.
     reranker = create_reranker(config.retrieval.model_copy(update={"reranker_on": True}))
-    llm = LLMClient(chat=OllamaChat(), embedder=BgeM3Embedder(), reranker=reranker)
+    tracer = build_tracer(settings)
+    chat_provider = (
+        MistralChat(api_key=settings.mistral_api_key.get_secret_value(), model=settings.mistral_chat_model)
+        if settings.llm_provider == "mistral"
+        else OllamaChat()
+    )
+    llm = LLMClient(chat=chat_provider, embedder=BgeM3Embedder(), reranker=reranker, tracer=tracer)
     prompts = PromptStore(settings.prompts_dir)
-    tracer = NoopTracer()  # BE-03 replaces this with the Langfuse tracer
     services: dict[str, Any] = {
         "chat": ChatService(
             retriever=HybridRetriever(chunks, llm, lambda: config.retrieval),
@@ -99,6 +126,7 @@ def build_resources(settings: Settings) -> Resources:
             settings.daily_spend_cap_eur,
         ),
     }
+    services["tracer"] = tracer
     return Resources(pool=pool, services=services)
 
 
@@ -141,4 +169,7 @@ def get_conversations_service(app: FastAPI) -> ConversationsService:
 def close_resources(app: FastAPI) -> None:
     resources: Resources | None = getattr(app.state, "resources", None)
     if resources is not None:
+        close = getattr(resources.services.get("tracer"), "close", None)
+        if callable(close):
+            close()  # a last flush of buffered traces
         resources.pool.close()

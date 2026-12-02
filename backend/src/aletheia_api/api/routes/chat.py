@@ -13,7 +13,7 @@ from sse_starlette.sse import EventSourceResponse
 from aletheia_api.api.schemas.chat import ChatRequest
 from aletheia_api.platform.errors import DEFAULT_MESSAGES, ApiError, ErrorCode
 from aletheia_api.platform.rate_limit import client_ip
-from aletheia_api.platform.request_id import get_request_id
+from aletheia_api.platform.request_id import get_request_id, trace_id_var
 from aletheia_api.platform.session import new_session_id, read_session_id, set_session_cookie
 from aletheia_api.platform.settings import Settings
 from aletheia_api.services.chat import ChatService, SseEvent
@@ -60,6 +60,7 @@ async def chat(body: ChatRequest, request: Request) -> EventSourceResponse:
     ):
         raise ApiError(ErrorCode.NOT_FOUND, DEFAULT_MESSAGES[ErrorCode.NOT_FOUND], 404)
     trace_id = get_request_id() or "unknown"
+    trace_id_var.set(trace_id)  # FR-OBS-01: this request is one trace; spans and error bodies carry it
     response = EventSourceResponse(_encode(service.stream(body, trace_id, session_id)), ping=15)
     if is_new_session:
         set_session_cookie(response, session_id, settings.session_cookie_secure)

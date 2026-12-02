@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     aletheia_api_db_password: SecretStr = SecretStr("")
 
     ollama_base_url: str = "http://localhost:11434"
+    # Which chat provider answers: "ollama" in development, "mistral" (EU API) when deployed.
+    llm_provider: Literal["ollama", "mistral"] = "ollama"
+    mistral_api_key: SecretStr = SecretStr("")
+    mistral_chat_model: str = "mistral-small-latest"
+    # Langfuse Cloud, EU (FR-OBS-01). Without both keys tracing is off.
+    langfuse_public_key: str = ""
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_host: str = "https://cloud.langfuse.com"
     active_config: str = "hybrid-rerank.v1"
     # Folders of the versioned config and prompt files (relative to the working directory = repo root).
     config_dir: str = "model/configs"
