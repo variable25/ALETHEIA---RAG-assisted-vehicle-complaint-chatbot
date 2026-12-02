@@ -18,9 +18,12 @@ from aletheia_api.app import create_app
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.context import PromptSource
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.refusal import refusal_text
+from aletheia_api.generation.small_talk import small_talk_reply
+from aletheia_api.generation.translate import Translation
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.settings import Settings
-from aletheia_api.repositories.record_repo import RecordInfo
+from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
@@ -28,7 +31,7 @@ from aletheia_api.retrieval.models import (
     ScoredChunk,
 )
 from aletheia_api.retrieval.rerank import RankedContext
-from aletheia_api.services.chat import REFUSAL_TEXT, ChatService, SseEvent
+from aletheia_api.services.chat import ChatService, SseEvent
 from aletheia_model import LLMTimeoutError, LLMUnavailableError
 
 PROMPTS = Path(__file__).resolve().parents[3] / "model" / "prompts"
@@ -84,11 +87,17 @@ class FakeRetriever:
     def __init__(self, result: list[ScoredChunk] | Exception) -> None:
         self.result = result
         self.calls: list[tuple[str, Filters]] = []
+        self.q_en: list[str | None] = []
+
+    async def ensure_matching_records(self, filters: Filters) -> None:
+        if isinstance(self.result, NoMatchingRecordsError):
+            raise self.result
 
     async def retrieve(
         self, q: str, q_en: str | None, filters: Filters, cfg: RetrievalSettings | None = None
     ) -> list[ScoredChunk]:
         self.calls.append((q, filters))
+        self.q_en.append(q_en)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -165,12 +174,13 @@ class Rig:
         rank: RankedContext | None = None,
         generator: FakeGenerator | None = None,
         count: int = 1234,
+        coverage: CoverageInfo | None = None,
     ) -> None:
         chunks = [chunk(1), chunk(2), chunk(3)]
         self.retriever = FakeRetriever(retrieved if retrieved is not None else chunks)
         self.ranker = FakeRanker(rank if rank is not None else ranked(chunks))
         self.generator = generator or FakeGenerator(
-            [TextDelta("Brakes may fail [2]. "), TextDelta("See the recall [2][9]."), finished("")]
+            [TextDelta("Brakes may fail [2]. "), TextDelta("See the recall [2]."), finished("")]
         )
         self.service = ChatService(
             retriever=self.retriever,
@@ -180,6 +190,7 @@ class Rig:
             prompts=PromptStore(PROMPTS),
             config=lambda: CONFIG,
             count_records=lambda filters: count,
+            coverage=lambda: coverage,
         )
 
     async def run(self, **request: Any) -> list[SseEvent]:
@@ -205,14 +216,16 @@ async def test_FR_GEN_05_answer_events_are_meta_tokens_sources_done_in_that_orde
     assert names(events) == ["meta", "token", "token", "sources", "done"]
     assert [e.data.text for e in events if e.event == "token"] == [  # type: ignore[attr-defined]
         "Brakes may fail [2]. ",
-        "See the recall [2][9].",
+        "See the recall [2].",
     ]
 
 
 async def test_FR_GEN_05_meta_carries_ids_trace_language_and_applied_filters() -> None:
     conversation = uuid.uuid4()
     events = await Rig().run(
-        conversation_id=str(conversation), ui_language="de", filters={"make": "ford", "year_from": 2021}
+        conversation_id=str(conversation),
+        question="Warum fallen die Bremsen aus?",
+        filters={"make": "ford", "year_from": 2021},
     )
     meta = data(events, "meta")
     assert meta["conversation_id"] == str(conversation)
@@ -240,7 +253,7 @@ async def test_FR_GEN_02_done_maps_cited_numbers_to_record_chunk_and_offsets() -
             "chunk_id": str(uuid.UUID(int=2)),
             "offsets": [20, 25],
         }
-    ]  # [9] does not exist in the source list and is not mapped (BE-10 validates it)
+    ]
     assert done["flags"] == []
     assert done["usage"] == {"input_tokens": 100, "output_tokens": 20, "cost_eur": 0.002}
 
@@ -265,10 +278,10 @@ async def test_FR_GEN_02_sources_split_into_cited_and_also_retrieved_cards() -> 
 
 async def test_FR_GEN_01_generator_receives_question_language_numbered_sources_and_config_values() -> None:
     rig = Rig()
-    await rig.run(ui_language="de")
+    await rig.run(question="Warum fallen die Bremsen aus?")
     call = rig.generator.calls[0]
 
-    assert call["question"] == "Why do the brakes fail?"
+    assert call["question"] == "Warum fallen die Bremsen aus?"
     assert call["language"] == "de"
     assert [s.n for s in call["sources"]] == [1, 2, 3]
     assert (call["max_tokens"], call["temperature"]) == (600, 0.2)
@@ -282,7 +295,9 @@ async def test_FR_RET_01_filters_reach_the_retriever() -> None:
 
 
 async def test_FR_RET_03_rerank_fallback_is_a_flag_in_done() -> None:
-    rig = Rig(rank=ranked([chunk(1)], rerank_fallback=True, fallback_reason="timeout", reranked=False))
+    rig = Rig(
+        rank=ranked([chunk(1), chunk(2)], rerank_fallback=True, fallback_reason="timeout", reranked=False)
+    )
     done = data(await rig.run(), "done")
     assert done["flags"] == ["rerank_fallback"]
 
@@ -321,14 +336,14 @@ async def test_FR_RET_04_below_threshold_refuses_without_calling_the_llm() -> No
     assert rig.generator.calls == []
     sources = data(events, "sources")
     assert sources["cited"] == [] and sources["also_retrieved"] == []
-    assert sources["no_sources"] == {
-        "records_searched": 1234,
-        "best_score": 0.02,
-        "threshold": 0.05,
-        "llm_called": False,
-        "nearest": [],
-        "suggestions": [],
-    }
+    no_sources = sources["no_sources"]
+    assert (no_sources["records_searched"], no_sources["best_score"], no_sources["threshold"]) == (
+        1234,
+        0.02,
+        0.05,
+    )
+    assert no_sources["llm_called"] is False
+    assert len(no_sources["suggestions"]) == 2
     done = data(events, "done")
     assert done["answer_type"] == "refusal"
     assert done["citations"] == []
@@ -337,9 +352,10 @@ async def test_FR_RET_04_below_threshold_refuses_without_calling_the_llm() -> No
 @pytest.mark.parametrize("language", ["en", "de"])
 async def test_FR_GEN_04_refusal_text_follows_the_answer_language(language: str) -> None:
     rig = Rig(rank=ranked([], refuse=True, reason="no_candidates"))
-    events = await rig.run(ui_language=language)
+    question = {"en": "Why do the brakes fail?", "de": "Warum fallen die Bremsen aus?"}[language]
+    events = await rig.run(question=question)
     token = next(e for e in events if e.event == "token")
-    assert token.data.text == REFUSAL_TEXT[language]  # type: ignore[attr-defined]
+    assert token.data.text == refusal_text(language, None)  # type: ignore[attr-defined]
 
 
 # --- errors -----------------------------------------------------------------------------------
@@ -371,7 +387,9 @@ async def test_FR_GEN_05_llm_timeout_before_text_is_an_error_event() -> None:
 
 
 async def test_FR_GEN_05_failure_after_the_first_token_replaces_done_with_an_error() -> None:
-    generator = FakeGenerator([TextDelta("Partial "), finished("Partial")], error=LLMUnavailableError("down"))
+    generator = FakeGenerator(
+        [TextDelta("Partial answer. More"), finished("")], error=LLMUnavailableError("down")
+    )
     events = await Rig(generator=generator).run()
 
     assert names(events) == ["meta", "token", "error"]  # no sources, no done: the partial answer is not kept
@@ -502,3 +520,404 @@ async def test_FR_GEN_05_disconnect_mid_stream_stops_the_generator(
 async def _drain(events: AsyncGenerator[SseEvent, None]) -> None:
     async for _ in events:
         pass
+
+
+# --- FR-GEN-03: validation inside the stream ---------------------------------------------------
+
+
+class ScriptedGenerator:
+    """One list of text pieces per attempt; each attempt ends with a Finished carrying its own usage."""
+
+    def __init__(self, *attempts: list[str]) -> None:
+        self.attempts = list(attempts)
+        self.calls = 0
+        self.closed = 0
+
+    async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[TextDelta | Finished, None]:
+        pieces = self.attempts[min(self.calls, len(self.attempts) - 1)]
+        self.calls += 1
+        try:
+            for piece in pieces:
+                yield TextDelta(piece)
+            yield Finished("".join(pieces), 100, 20, Decimal("0.002"))
+        finally:
+            self.closed += 1
+
+
+def delivered_text(events: list[SseEvent]) -> str:
+    return "".join(e.data.text for e in events if e.event == "token")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_03_invalid_citation_is_removed_flagged_and_not_a_citation() -> None:
+    # 3 sources are provided; the model cites [7]
+    generator = ScriptedGenerator(["Brakes may fail [2] [7]. ", "Done [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]. Done [1]."
+    done = data(events, "done")
+    assert done["flags"] == ["invalid_citation"]
+    assert [c["n"] for c in done["citations"]] == [2, 1]  # in order of appearance
+    assert generator.calls == 1
+
+
+async def test_FR_GEN_03_unknown_identifier_in_the_first_sentence_regenerates_once() -> None:
+    generator = ScriptedGenerator(
+        ["Recall 99V999000 covers brakes [1]. ", "More text [1]."],
+        ["Brakes may fail [2]. ", "Done [1]."],
+    )
+    events = await Rig(generator=generator).run()
+
+    text = delivered_text(events)
+    assert text == "Brakes may fail [2]. Done [1]."
+    assert "99V999000" not in text
+    done = data(events, "done")
+    assert done["flags"] == ["regenerated"]
+    assert generator.calls == 2
+    assert generator.closed == 2  # the thrown-away attempt was closed too (upstream call cancelled)
+    assert done["usage"]["input_tokens"] == 100  # only the attempt that ran to its end reported usage
+
+
+async def test_FR_GEN_03_unknown_identifier_after_text_was_sent_removes_only_that_sentence() -> None:
+    generator = ScriptedGenerator(["Brakes may fail [2]. ", "Recall 99V999000 too [1]. ", "Done [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]. Done [1]."
+    assert data(events, "done")["flags"] == ["sentence_removed"]
+    assert generator.calls == 1  # no regeneration: the first sentence is already with the client
+
+
+async def test_FR_GEN_03_identifier_that_persists_after_regeneration_is_removed() -> None:
+    generator = ScriptedGenerator(
+        ["Recall 99V999000 [1]. ", "Fine [1]."],
+        ["Recall 99V999000 [1]. ", "Fine [1]."],
+    )
+    events = await Rig(generator=generator).run()
+
+    text = delivered_text(events)
+    assert text == "Fine [1]."
+    assert "99V999000" not in text
+    assert data(events, "done")["flags"] == ["regenerated", "sentence_removed"]
+    assert generator.calls == 2  # one regeneration at most
+
+
+async def test_FR_GEN_03_when_every_sentence_is_removed_the_answer_becomes_a_refusal() -> None:
+    generator = ScriptedGenerator(["Recall 99V999000 [1]."])
+    events = await Rig(generator=generator).run()
+
+    assert names(events)[-3:] == ["token", "sources", "done"]
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert data(events, "sources")["no_sources"]["llm_called"] is True
+    assert "99V999000" not in delivered_text(events)
+
+
+async def test_FR_GEN_03_a_correct_answer_passes_through_unchanged_in_sentences() -> None:
+    generator = ScriptedGenerator(["Brakes ", "may fail [2]", ". Se", "e the recall [1]."])
+    events = await Rig(generator=generator).run()
+
+    tokens = [e.data.text for e in events if e.event == "token"]  # type: ignore[attr-defined]
+    assert tokens == ["Brakes may fail [2]. ", "See the recall [1]."]  # sentence by sentence
+    assert data(events, "done")["flags"] == []
+
+
+# --- FR-GEN-09: small talk through the service --------------------------------------------------
+
+
+async def test_FR_GEN_09_small_talk_uses_no_retrieval_no_reranker_no_llm_and_no_citations() -> None:
+    rig = Rig()
+    events = await rig.run(question="Hi, my name is Lena")
+
+    assert names(events) == ["meta", "token", "sources", "done"]
+    assert rig.retriever.calls == []
+    assert rig.ranker.calls == 0
+    assert rig.generator.calls == []
+    done = data(events, "done")
+    assert done["answer_type"] == "small_talk"
+    assert done["citations"] == []
+    assert done["usage"] is None
+    sources = data(events, "sources")
+    assert sources["cited"] == [] and sources["also_retrieved"] == [] and sources["no_sources"] is None
+
+
+async def test_FR_GEN_09_small_talk_reply_is_the_template_in_the_message_language() -> None:
+    events = await Rig().run(question="Hallo, was kannst du?", ui_language="en")
+    assert data(events, "meta")["answer_language"] == "de"  # the words win over the UI language
+    token = next(e for e in events if e.event == "token")
+    assert token.data.text == small_talk_reply("help", "de")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_09_ambiguous_small_talk_follows_the_ui_language() -> None:
+    events = await Rig().run(question="Hi", ui_language="de")
+    assert data(events, "meta")["answer_language"] == "de"
+    token = next(e for e in events if e.event == "token")
+    assert token.data.text == small_talk_reply("greeting", "de")  # type: ignore[attr-defined]
+
+
+async def test_FR_GEN_09_greeting_plus_question_goes_through_retrieval() -> None:
+    rig = Rig()
+    events = await rig.run(question="Hi, any brake recalls for the 2021 F-150?")
+    assert len(rig.retriever.calls) == 1
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_GEN_09_small_talk_ignores_filters_and_never_errors_on_them() -> None:
+    rig = Rig(retrieved=NoMatchingRecordsError("none"))
+    events = await rig.run(question="Thanks!", filters={"make": "NOPE"})
+    assert names(events) == ["meta", "token", "sources", "done"]
+
+
+# --- FR-GEN-04: the refusal response -------------------------------------------------------------
+
+
+def refusing(**kwargs: Any) -> Rig:
+    return Rig(
+        rank=ranked([], refuse=True, reason="below_threshold", best_score=0.21, threshold=0.45), **kwargs
+    )
+
+
+async def test_FR_GEN_04_refusal_text_states_the_coverage_with_the_last_load_date() -> None:
+    import datetime
+
+    rig = refusing(coverage=CoverageInfo(2019, 2025, datetime.date(2026, 11, 28)))
+    events = await rig.run()
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "can't answer that from the data" in token
+    assert "model years 2019 to 2025" in token and "last loaded 2026-11-28" in token
+
+
+async def test_FR_GEN_04_refusal_has_type_refusal_zero_citations_and_no_cited_sources() -> None:
+    events = await refusing().run()
+    done = data(events, "done")
+    assert done["answer_type"] == "refusal"
+    assert done["citations"] == []
+    sources = data(events, "sources")
+    assert sources["cited"] == [] and sources["also_retrieved"] == []
+    assert names(events) == ["meta", "token", "sources", "done"]
+
+
+async def test_FR_GEN_04_no_sources_details_show_records_searched_best_score_threshold_and_llm_skipped() -> (
+    None
+):
+    rig = refusing(count=5678)
+    no_sources = data(await rig.run(), "sources")["no_sources"]
+    assert no_sources["records_searched"] == 5678
+    assert (no_sources["best_score"], no_sources["threshold"]) == (0.21, 0.45)
+    assert no_sources["llm_called"] is False
+    assert rig.generator.calls == []
+
+
+async def test_FR_GEN_04_nearest_records_are_listed_without_numbers_as_not_relevant_enough() -> None:
+    no_sources = data(await refusing().run(), "sources")["no_sources"]
+    nearest = no_sources["nearest"]
+    assert [c["record_id"] for c in nearest] == ["recall:R1", "recall:R2", "recall:R3"]
+    assert all(c["n"] is None for c in nearest)
+    assert nearest[0]["title"] == "Title 1" and nearest[0]["excerpt"]
+
+
+async def test_FR_GEN_04_at_most_three_nearest_records() -> None:
+    many = [chunk(n) for n in range(1, 8)]
+    rig = Rig(retrieved=many, rank=ranked([], refuse=True, reason="below_threshold"))
+    # records R4..R7 do not exist in the fake database: only existing ones are listed
+    assert len(data(await rig.run(), "sources")["no_sources"]["nearest"]) == 3
+
+
+async def test_FR_GEN_04_two_suggestions_from_the_users_filters() -> None:
+    events = await refusing().run(filters={"make": "Ford", "model": "F-150"})
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    assert suggestions == [
+        "Are there recalls for the Ford F-150?",
+        "What do owners complain about with the Ford F-150?",
+    ]
+
+
+async def test_FR_GEN_04_suggestions_and_text_follow_the_language() -> None:
+    events = await refusing().run(question="Warum fallen die Bremsen aus?")
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    assert suggestions[0].startswith("Gibt es Rückrufe für")
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "nicht beantworten" in token
+
+
+async def test_FR_GEN_04_refusal_without_any_candidates_still_has_generic_suggestions() -> None:
+    rig = Rig(
+        retrieved=[], rank=ranked([], refuse=True, reason="no_candidates", best_score=None, threshold=None)
+    )
+    no_sources = data(await rig.run(), "sources")["no_sources"]
+    assert no_sources["nearest"] == []
+    assert len(no_sources["suggestions"]) == 2
+    assert no_sources["best_score"] is None
+
+
+async def test_FR_GEN_04_refusal_text_and_suggestions_contain_no_citation_markers_or_record_text() -> None:
+    events = await refusing().run()
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    suggestions = data(events, "sources")["no_sources"]["suggestions"]
+    for text in [token, *suggestions]:
+        assert "[" not in text
+        assert "Text of chunk" not in text
+
+
+# --- FR-GEN-04: the model judges the sources insufficient ---------------------------------------
+
+
+async def test_FR_GEN_04_model_marker_alone_becomes_a_refusal_with_the_llm_called() -> None:
+    generator = ScriptedGenerator(["[NO_ANSWER]"])
+    events = await Rig(generator=generator).run()
+
+    assert names(events) == ["meta", "token", "sources", "done"]  # one token: the refusal text
+    token = next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]
+    assert "can't answer that from the data" in token
+    assert "NO_ANSWER" not in token
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert data(events, "done")["citations"] == []
+    no_sources = data(events, "sources")["no_sources"]
+    assert no_sources["llm_called"] is True
+    assert len(no_sources["nearest"]) == 3 and len(no_sources["suggestions"]) == 2
+    assert generator.calls == 1  # not regenerated
+
+
+@pytest.mark.parametrize(
+    "written", ["[NO_ANSWER]", "[no_answer]", "NO_ANSWER", "[NO_ANSWER].", " [NO_ANSWER] "]
+)
+async def test_FR_GEN_04_marker_variants_a_small_model_may_write_are_accepted(written: str) -> None:
+    events = await Rig(generator=ScriptedGenerator([written])).run()
+    assert data(events, "done")["answer_type"] == "refusal"
+
+
+async def test_FR_GEN_04_marker_split_over_stream_pieces_is_still_found() -> None:
+    events = await Rig(generator=ScriptedGenerator(["[NO_", "ANS", "WER]"])).run()
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert "NO_ANSWER" not in delivered_text(events)
+
+
+async def test_FR_GEN_04_marker_never_reaches_the_client_as_text() -> None:
+    events = await Rig(generator=ScriptedGenerator(["[NO_ANSWER]"])).run()
+    assert "NO_ANSWER" not in json.dumps([e.data.model_dump(mode="json") for e in events])
+
+
+async def test_FR_GEN_04_marker_after_a_real_answer_is_dropped_and_the_answer_stays() -> None:
+    generator = ScriptedGenerator(["Brakes may fail [2]. ", "[NO_ANSWER]"])
+    events = await Rig(generator=generator).run()
+
+    assert delivered_text(events) == "Brakes may fail [2]."
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_GEN_04_the_plain_words_no_answer_are_not_the_marker() -> None:
+    generator = ScriptedGenerator(["There is no answer to that in recall [1]. ", "More [1]."])
+    events = await Rig(generator=generator).run()
+    assert data(events, "done")["answer_type"] == "answer"
+    assert "no answer" in delivered_text(events)
+
+
+async def test_FR_GEN_04_the_answer_prompt_tells_the_model_the_exact_marker() -> None:
+    rig = Rig()
+    await rig.run()
+    assert "reply with exactly [NO_ANSWER]" in rig.generator.calls[0]["system"]
+
+
+# --- FR-LANG: language and translation through the service --------------------------------------
+
+
+class FakeTranslator:
+    def __init__(self, result: Translation | None) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str]] = []
+
+    async def translate(self, question: str, version: str) -> Translation | None:
+        self.calls.append((question, version))
+        return self.result
+
+
+GERMAN_QUESTION = "Gibt es Bremsen-Rückrufe für den Ford F-150?"
+
+
+def with_translator(rig: Rig, translator: FakeTranslator) -> Rig:
+    rig.service._translator = translator  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+async def test_FR_LANG_03_german_question_is_translated_for_the_fulltext_search_only() -> None:
+    rig = Rig()
+    translator = FakeTranslator(
+        Translation("Are there brake recalls for the Ford F-150?", 40, 12, Decimal("0.0003"))
+    )
+    await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+
+    assert translator.calls == [(GERMAN_QUESTION, "v1")]
+    assert rig.retriever.calls[0][0] == GERMAN_QUESTION  # vector search: the original question
+    assert rig.retriever.q_en == ["Are there brake recalls for the Ford F-150?"]  # full-text: English
+
+
+async def test_FR_LANG_03_english_question_is_not_translated() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    await with_translator(rig, translator).run(question="Are there brake recalls for the Ford F-150?")
+    assert translator.calls == []
+    assert rig.retriever.q_en == [None]
+
+
+async def test_FR_LANG_03_failed_translation_still_answers_with_the_original_text() -> None:
+    rig = Rig()
+    translator = FakeTranslator(None)
+    events = await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+
+    assert rig.retriever.q_en == [None]
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_LANG_03_translation_tokens_and_cost_are_counted_in_the_usage() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("Are there recalls?", 40, 12, Decimal("0.0003")))
+    done = data(await with_translator(rig, translator).run(question=GERMAN_QUESTION), "done")
+    assert done["usage"] == {"input_tokens": 140, "output_tokens": 32, "cost_eur": 0.0023}
+
+
+async def test_FR_LANG_03_filters_matching_nothing_stop_before_the_translation_call() -> None:
+    rig = Rig(retrieved=NoMatchingRecordsError("none"))
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    events = await with_translator(rig, translator).run(question=GERMAN_QUESTION, filters={"make": "NOPE"})
+
+    assert names(events) == ["meta", "error"]
+    assert translator.calls == []  # UC-02 4a: no model call at all
+
+
+async def test_FR_LANG_03_small_talk_is_never_translated() -> None:
+    rig = Rig()
+    translator = FakeTranslator(Translation("x", 1, 1, Decimal(0)))
+    await with_translator(rig, translator).run(question="Hallo, was kannst du?")
+    assert translator.calls == []
+
+
+async def test_FR_LANG_03_the_translation_prompt_version_comes_from_the_config() -> None:
+    rig = Rig()
+    translator = FakeTranslator(None)
+    rig.service._config = lambda: CONFIG.model_copy(  # pyright: ignore[reportPrivateUsage]
+        update={"prompt_versions": {"answer": "v1", "translate": "v7"}}
+    )
+    await with_translator(rig, translator).run(question=GERMAN_QUESTION)
+    assert translator.calls[0][1] == "v7"
+
+
+async def test_FR_LANG_02_answer_language_is_the_language_of_the_question_not_the_ui() -> None:
+    rig = Rig()
+    events = await rig.run(question=GERMAN_QUESTION, ui_language="en")
+    assert data(events, "meta")["answer_language"] == "de"
+    assert rig.generator.calls[0]["language"] == "de"
+
+    english = await Rig().run(question="Are there brake recalls for the Ford F-150?", ui_language="de")
+    assert data(english, "meta")["answer_language"] == "en"
+
+
+async def test_FR_LANG_01_unclear_question_follows_the_ui_language() -> None:
+    events = await Rig().run(question="Ford F-150 brakes", ui_language="de")
+    assert data(events, "meta")["answer_language"] == "de"
+    events = await Rig().run(question="Ford F-150 brakes")
+    assert data(events, "meta")["answer_language"] == "en"
+
+
+async def test_FR_LANG_02_german_refusal_is_in_german_with_german_suggestions() -> None:
+    rig = refusing()
+    events = await rig.run(question=GERMAN_QUESTION)
+    no_sources = data(events, "sources")["no_sources"]
+    assert no_sources["suggestions"][0].startswith("Gibt es Rückrufe")
+    assert "nicht beantworten" in next(e for e in events if e.event == "token").data.text  # type: ignore[attr-defined]

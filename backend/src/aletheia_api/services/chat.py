@@ -23,6 +23,7 @@ import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Protocol
 
 from aletheia_model import LLMError, LLMTimeoutError
@@ -46,9 +47,20 @@ from aletheia_api.api.schemas.chat import (
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
+from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.refusal import refusal_text, suggestions
+from aletheia_api.generation.router import classify
+from aletheia_api.generation.small_talk import small_talk_reply
+from aletheia_api.generation.translate import Translation
+from aletheia_api.generation.validation import (
+    SentenceSplitter,
+    check_sentence,
+    has_no_answer_marker,
+    strip_no_answer_marker,
+)
 from aletheia_api.platform.pipeline_config import PipelineConfig
-from aletheia_api.repositories.record_repo import RecordInfo
+from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
     Filters,
     NoMatchingRecordsError,
@@ -61,13 +73,7 @@ logger = logging.getLogger(__name__)
 
 EXCERPT_CHARS = 160
 
-REFUSAL_TEXT: dict[str, str] = {
-    "en": "I can't answer that from the recall and complaint data I have. Try another question about "
-    "recalls or complaints for a specific make, model or component.",
-    "de": "Das kann ich mit den vorhandenen Rückruf- und Beschwerdedaten nicht beantworten. Stellen Sie "
-    "gern eine andere Frage zu Rückrufen oder Beschwerden für eine bestimmte Marke, ein Modell "
-    "oder eine Komponente.",
-}
+MAX_NEAREST = 3  # cards under "Nearest records, not relevant enough"
 
 ERROR_MESSAGES: dict[str, str] = {
     "no_matching_records": "No records match these filters. Change or clear the filters and try again.",
@@ -84,9 +90,15 @@ class SseEvent:
 
 
 class Retriever(Protocol):
+    async def ensure_matching_records(self, filters: Filters) -> None: ...
+
     async def retrieve(
         self, q: str, q_en: str | None, filters: Filters, cfg: RetrievalSettings | None = None
     ) -> list[ScoredChunk]: ...
+
+
+class Translator(Protocol):
+    async def translate(self, question: str, version: str) -> Translation | None: ...
 
 
 class Ranker(Protocol):
@@ -109,6 +121,41 @@ class Generator(Protocol):
         max_tokens: int,
         temperature: float,
     ) -> AsyncGenerator[TextDelta | Finished, None]: ...
+
+
+@dataclass(slots=True)
+class _Usage:
+    """Token usage and cost added up over all attempts of one answer."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_eur: Decimal = Decimal(0)
+
+    def add(self, finished: Finished) -> None:
+        self.input_tokens += finished.input_tokens
+        self.output_tokens += finished.output_tokens
+        self.cost_eur += finished.cost_eur
+
+
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    """The validated answer text (what the client received) and its flags and usage."""
+
+    text: str
+    flags: list[Flag]
+    input_tokens: int
+    output_tokens: int
+    cost_eur: Decimal
+    insufficient: bool = False  # the model said the sources do not answer the question
+
+
+def _add(flags: list[Flag], flag: Flag) -> None:
+    if flag not in flags:
+        flags.append(flag)
+
+
+def _no_coverage() -> CoverageInfo | None:
+    return None
 
 
 def _excerpt(text: str) -> str:
@@ -144,6 +191,8 @@ class ChatService:
         prompts: PromptStore,
         config: Callable[[], PipelineConfig],
         count_records: Callable[[Filters], int],
+        coverage: Callable[[], CoverageInfo | None] = _no_coverage,
+        translator: Translator | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -152,12 +201,21 @@ class ChatService:
         self._prompts = prompts
         self._config = config
         self._count_records = count_records
+        self._coverage = coverage
+        self._translator = translator
 
     async def stream(self, request: ChatRequest, trace_id: str) -> AsyncGenerator[SseEvent, None]:
         """Events for one question. Expected failures become an ``error`` event, not an exception."""
         cfg = self._config()  # fixed at the start: a later activation does not change a running answer
         filters = request.filters or Filters()
-        language: Language = request.ui_language or "en"
+        # FR-GEN-09: small talk is decided first, with no retrieval, no LLM call and no trace spans.
+        # The reply language is the one the words show; otherwise the UI language (BE-06 detects it properly).
+        route = classify(request.question)
+        # FR-LANG-01: the question's own language; a mixed or unclear one follows the UI language.
+        ui_language: Language = request.ui_language or "en"
+        language: Language = (route.language if route.category else None) or detect_language(
+            request.question, ui_language
+        )
         yield SseEvent(
             "meta",
             MetaEvent(
@@ -168,6 +226,12 @@ class ChatService:
                 filters=request.filters,
             ),
         )
+        if route.category is not None:
+            logger.info("chat_small_talk", extra={"trace_id": trace_id, "category": route.category})
+            yield SseEvent("token", TokenEvent(text=small_talk_reply(route.category, language)))
+            yield SseEvent("sources", SourcesEvent())
+            yield SseEvent("done", DoneEvent(answer_type="small_talk"))
+            return
         try:
             async with aclosing(self._answer(request.question, filters, language, cfg)) as events:
                 async for event in events:
@@ -196,38 +260,59 @@ class ChatService:
     async def _answer(
         self, question: str, filters: Filters, language: Language, cfg: PipelineConfig
     ) -> AsyncGenerator[SseEvent, None]:
-        candidates = await self._retriever.retrieve(question, None, filters, cfg.retrieval)
+        # UC-02 4a: filters that match nothing end here, before the translation (an LLM call) and any search.
+        await self._retriever.ensure_matching_records(filters)
+        usage = _Usage()
+        q_en: str | None = None
+        if language == "de" and self._translator is not None:
+            # FR-LANG-03: the full-text index is English; the vector search keeps the German question.
+            translation = await self._translator.translate(
+                question, cfg.prompt_versions.get("translate", "v1")
+            )
+            if translation is not None:
+                q_en = translation.text
+                usage.input_tokens += translation.input_tokens
+                usage.output_tokens += translation.output_tokens
+                usage.cost_eur += translation.cost_eur
+        candidates = await self._retriever.retrieve(question, q_en, filters, cfg.retrieval)
         ranked = await self._ranker.run(question, candidates, cfg.retrieval)
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []
 
         if ranked.refuse:
-            async for event in self._refusal(filters, language, ranked, flags):
+            async for event in self._refusal(filters, language, ranked, flags, candidates):
                 yield event
             return
 
         infos = await asyncio.to_thread(self._records.get_infos, [c.record_id for c in ranked.chunks])
         sources = number_sources(ranked.chunks, infos)
         if not sources:  # the records vanished between the search and the lookup (an ingestion ran)
-            async for event in self._refusal(filters, language, ranked, flags):
+            async for event in self._refusal(filters, language, ranked, flags, candidates):
                 yield event
             return
 
         system_prompt = self._prompts.get("answer", cfg.prompt_versions["answer"])
-        finished: Finished | None = None
-        generation = self._generator.stream(
-            system_prompt, question, language, sources, cfg.max_answer_tokens, cfg.temperature
-        )
-        async with aclosing(generation) as parts:
-            async for part in parts:
-                if isinstance(part, TextDelta):
-                    yield SseEvent("token", TokenEvent(text=part.text))
+        outcome: _Outcome | None = None
+        async with aclosing(self._generate(system_prompt, question, language, sources, cfg, usage)) as steps:
+            async for step in steps:
+                if isinstance(step, _Outcome):
+                    outcome = step
                 else:
-                    finished = part
-        if finished is None:  # the generator always ends with Finished
+                    yield step
+        if outcome is None:  # _generate always ends with an outcome
             raise LLMError("generation ended without a result")
+        flags.extend(f for f in outcome.flags if f not in flags)
+
+        # Either the model said the sources are insufficient (FR-GEN-04), or every sentence was removed
+        # by the validation: nothing is left to deliver.
+        if outcome.insufficient or not outcome.text.strip():
+            async for event in self._refusal(
+                filters, language, ranked, flags, [s.chunk for s in sources], llm_called=True
+            ):
+                yield event
+            return
 
         by_n = {s.n: s for s in sources}
-        cited_numbers = [n for n in find_markers(finished.text) if n in by_n]
+        cited_numbers = [n for n in find_markers(outcome.text) if n in by_n]
         cited = [by_n[n] for n in cited_numbers]
         others = [s for s in sources if s.n not in cited_numbers]
         yield SseEvent(
@@ -249,18 +334,103 @@ class ChatService:
                 ],
                 flags=flags,
                 usage=Usage(
-                    input_tokens=finished.input_tokens,
-                    output_tokens=finished.output_tokens,
-                    cost_eur=float(finished.cost_eur),
+                    input_tokens=outcome.input_tokens,
+                    output_tokens=outcome.output_tokens,
+                    cost_eur=float(outcome.cost_eur),
                 ),
             ),
         )
 
+    async def _generate(
+        self,
+        system_prompt: str,
+        question: str,
+        language: Language,
+        sources: list[PromptSource],
+        cfg: PipelineConfig,
+        usage: _Usage,
+    ) -> AsyncGenerator[SseEvent | _Outcome, None]:
+        """Stream the answer sentence by sentence through the FR-GEN-03 checks; ends with an ``_Outcome``.
+
+        A sentence is sent only after it passed. An unknown identifier causes one regeneration if
+        nothing has been sent yet; otherwise that sentence is left out. Tokens of an attempt that was
+        thrown away were never sent, so the client never sees them.
+        """
+        flags: list[Flag] = []
+        delivered: list[str] = []
+        attempt = 0
+        insufficient = False
+        while True:
+            attempt += 1
+            splitter = SentenceSplitter()
+            restart = False
+            stream = self._generator.stream(
+                system_prompt, question, language, sources, cfg.max_answer_tokens, cfg.temperature
+            )
+            async with aclosing(stream) as parts:
+                async for part in parts:
+                    if isinstance(part, TextDelta):
+                        sentences = splitter.feed(part.text)
+                    else:
+                        usage.add(part)
+                        sentences = splitter.flush()
+                    for sentence in sentences:
+                        if has_no_answer_marker(sentence):
+                            rest = strip_no_answer_marker(sentence)
+                            # Cited text before the marker is a real answer: keep it, drop the marker.
+                            # Otherwise the model says the sources do not answer the question (FR-GEN-04).
+                            if not (delivered or find_markers(rest)):
+                                insufficient = True
+                                break
+                            sentence = rest
+                            if not sentence.strip():
+                                continue
+                        check = check_sentence(sentence, sources)
+                        if not check.deliverable:
+                            logger.warning(
+                                "chat_unknown_identifier",
+                                extra={"attempt": attempt, "identifiers": check.unknown_identifiers},
+                            )
+                            if attempt == 1 and not delivered:
+                                restart = True
+                                break
+                            _add(flags, "sentence_removed")
+                            continue
+                        if check.invalid_numbers:
+                            _add(flags, "invalid_citation")
+                        delivered.append(check.text)
+                        yield SseEvent("token", TokenEvent(text=check.text))
+                    if restart or insufficient:
+                        break  # leaving the block closes the stream and cancels the upstream call
+            if not restart:
+                break
+            _add(flags, "regenerated")
+        yield _Outcome(
+            "".join(delivered), flags, usage.input_tokens, usage.output_tokens, usage.cost_eur, insufficient
+        )
+
     async def _refusal(
-        self, filters: Filters, language: Language, ranked: RankedContext, flags: list[Flag]
+        self,
+        filters: Filters,
+        language: Language,
+        ranked: RankedContext,
+        flags: list[Flag],
+        nearest: list[ScoredChunk],
+        llm_called: bool = False,
     ) -> AsyncGenerator[SseEvent, None]:
-        searched = await asyncio.to_thread(self._count_records, filters)
-        yield SseEvent("token", TokenEvent(text=REFUSAL_TEXT[language]))
+        """Refusal (FR-GEN-04): text with coverage, then the "No supporting sources found" details.
+
+        No citations and no facts: the text is a template, the suggestions come from the filters or the
+        vehicle of the nearest records, and the nearest records are shown as not relevant enough.
+        """
+        near = nearest[:MAX_NEAREST]
+        searched, infos, coverage = await asyncio.gather(
+            asyncio.to_thread(self._count_records, filters),
+            asyncio.to_thread(self._records.get_infos, [c.record_id for c in near]),
+            asyncio.to_thread(self._coverage),
+        )
+        cards = number_sources(near, infos)
+        yield SseEvent("token", TokenEvent(text=refusal_text(language, coverage)))
         yield SseEvent(
             "sources",
             SourcesEvent(
@@ -268,7 +438,9 @@ class ChatService:
                     records_searched=searched,
                     best_score=ranked.best_score,
                     threshold=ranked.threshold,
-                    llm_called=False,
+                    llm_called=llm_called,
+                    nearest=[_card(c, with_number=False) for c in cards],
+                    suggestions=suggestions(language, filters, [c.info for c in cards]),
                 )
             ),
         )
