@@ -1,0 +1,280 @@
+"""Chunk search against PostgreSQL + pgvector (FR-RET-01, FR-RET-02, NFR-SEC-03, NFR-SEC-04).
+
+* **Parameterised SQL only.** Every user-controlled value (filters, query text, vector) is a bound
+  parameter. The SQL text is assembled from constant fragments with ``psycopg.sql`` and never
+  contains a value.
+* **Filters are hard constraints inside both searches** (FR-RET-01): the ``allowed`` CTE of
+  ``docs/technical/db-schema.md`` section 4 turns the filters into a record-id set that restricts the
+  vector and the full-text query. With no filter set the CTE is left out (it would only add a join
+  over every record), which allows exactly the same set.
+* **Vector search** runs in one transaction with ``hnsw.iterative_scan = relaxed_order`` (pgvector
+  iterative scans, decision S-6), so a selective filter still fills the top-k even when none of
+  the unfiltered nearest neighbours pass it. Relaxed order may return rows slightly out of order, so
+  the result is materialised and sorted again (pgvector's documented recommendation).
+* The API role has SELECT only on these tables (NFR-SEC-03); nothing here writes.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from typing import Any
+
+import psycopg
+from psycopg import sql
+
+from aletheia_api.retrieval.models import Filters, RetrievalError, ScoredChunk
+
+logger = logging.getLogger(__name__)
+
+EMBEDDING_DIM = 1024
+# Source of a chunk that was found by campaign number rather than by search. Larger than any RRF
+# score (at most the number of lists divided by k + 1).
+EXACT_MATCH_SCORE = 1.0
+
+ConnectionFactory = Callable[[], AbstractContextManager["psycopg.Connection[Any]"]]
+
+# --- SQL fragments (constants; values only ever travel as parameters) --------------------------
+
+_ALLOWED_DEF = sql.SQL(
+    """allowed AS (
+  SELECT DISTINCT v.record_id FROM record_vehicles v
+  WHERE (%(make)s::text IS NULL OR v.make = %(make)s::text)
+    AND (%(model)s::text IS NULL OR v.model = %(model)s::text)
+    AND v.model_year BETWEEN coalesce(%(year_from)s::int, 1950) AND coalesce(%(year_to)s::int, 2100)
+    AND (%(components)s::text[] IS NULL OR EXISTS (SELECT 1 FROM record_components c
+         WHERE c.record_id = v.record_id AND c.component = ANY(%(components)s::text[])))
+)"""
+)
+_IN_ALLOWED = sql.SQL("AND ch.record_id IN (SELECT record_id FROM allowed)")
+_NO_SQL = sql.SQL("")
+
+_EXISTS_FILTERED = sql.SQL("WITH {allowed} SELECT EXISTS (SELECT 1 FROM allowed)")
+_EXISTS_ALL = sql.SQL("SELECT EXISTS (SELECT 1 FROM records)")
+_COUNT_FILTERED = sql.SQL("WITH {allowed} SELECT count(*) FROM allowed")
+_COUNT_ALL = sql.SQL("SELECT count(*) FROM records")
+
+_SET_HNSW = sql.SQL(
+    """SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true),
+       set_config('hnsw.ef_search', %(ef_search)s, true),
+       set_config('hnsw.max_scan_tuples', %(max_scan_tuples)s, true)"""
+)
+
+_VECTOR = sql.SQL(
+    """WITH {allowed_cte} relaxed AS MATERIALIZED (
+  SELECT ch.id, ch.record_id, ch.text, ch.start_offset, ch.end_offset,
+         e.vector <=> %(qvec)s::halfvec(1024) AS distance
+  FROM embeddings e JOIN chunks ch ON ch.id = e.chunk_id
+  WHERE e.embedding_model = %(model_id)s AND ch.chunking_strategy = %(strategy)s
+    {in_allowed}
+  ORDER BY e.vector <=> %(qvec)s::halfvec(1024)
+  LIMIT %(k)s
+)
+SELECT id, record_id, 1 - distance AS score, text, start_offset, end_offset
+FROM relaxed ORDER BY distance, id"""
+)
+
+# websearch_to_tsquery joins terms with '&'. A whole question rarely has every word in one chunk, so
+# fts_match = 'any' turns the ANDs into ORs (ts_rank_cd then ranks chunks with more matching terms
+# higher). 'all' keeps the contract query unchanged.
+_FULLTEXT = sql.SQL(
+    """{with_allowed}
+SELECT ch.id, ch.record_id, ts_rank_cd(ch.tsv, q.query) AS score,
+       ch.text, ch.start_offset, ch.end_offset
+FROM chunks ch,
+     (SELECT CASE WHEN %(match_any)s::boolean
+                  THEN replace(websearch_to_tsquery('english', %(q)s)::text, ' & ', ' | ')::tsquery
+                  ELSE websearch_to_tsquery('english', %(q)s)
+             END AS query) q
+WHERE ch.tsv @@ q.query AND ch.chunking_strategy = %(strategy)s
+  {in_allowed}
+ORDER BY score DESC, ch.id
+LIMIT %(k)s"""
+)
+
+_BY_SOURCE_ID = sql.SQL(
+    """{with_allowed}
+SELECT ch.id, ch.record_id, ch.text, ch.start_offset, ch.end_offset
+FROM records r JOIN chunks ch ON ch.record_id = r.id
+WHERE r.type = 'recall' AND r.source_id = %(source_id)s AND ch.chunking_strategy = %(strategy)s
+  {in_allowed}
+ORDER BY ch.chunk_index
+LIMIT %(limit)s"""
+)
+
+
+def _filter_params(filters: Filters) -> dict[str, Any]:
+    return {
+        "make": filters.make,
+        "model": filters.model,
+        "year_from": filters.year_from,
+        "year_to": filters.year_to,
+        "components": filters.components,
+    }
+
+
+def format_halfvec(vector: Sequence[float]) -> str:
+    """pgvector text form ``[0.1,0.2,...]``, sent as a parameter and cast with ``::halfvec(1024)``."""
+    if len(vector) != EMBEDDING_DIM:
+        raise RetrievalError(f"query embedding has {len(vector)} dimensions, expected {EMBEDDING_DIM}")
+    if not all(math.isfinite(x) for x in vector):
+        raise RetrievalError("query embedding contains NaN or infinite values")
+    return "[" + ",".join(repr(float(x)) for x in vector) + "]"
+
+
+@contextmanager
+def _translate_db_errors(operation: str) -> Iterator[None]:
+    try:
+        yield
+    except psycopg.Error as exc:
+        # Class name only: driver messages can contain host and user names.
+        logger.warning("retrieval_db_error", extra={"operation": operation, "reason": type(exc).__name__})
+        raise RetrievalError(f"{operation} failed ({type(exc).__name__})") from exc
+
+
+class ChunkRepository:
+    """Read-only queries over records, chunks and embeddings.
+
+    ``connect`` returns a context manager that yields a psycopg connection, e.g. ``pool.connection``
+    of ``aletheia_api.repositories.db.create_pool``. All methods are synchronous; call them with
+    ``asyncio.to_thread``.
+    """
+
+    def __init__(self, connect: ConnectionFactory) -> None:
+        self._connect = connect
+
+    # -- allowed record set ---------------------------------------------------------------------
+
+    def allowed_exists(self, filters: Filters) -> bool:
+        """True when at least one record passes the filters (UC-02 4a check)."""
+        with _translate_db_errors("allowed_exists"), self._connect() as conn:
+            if filters.is_empty:
+                row = conn.execute(_EXISTS_ALL).fetchone()
+            else:
+                query = _EXISTS_FILTERED.format(allowed=_ALLOWED_DEF)
+                row = conn.execute(query, _filter_params(filters)).fetchone()
+        return bool(row and row[0])
+
+    def count_allowed_records(self, filters: Filters) -> int:
+        """Number of records that pass the filters (the refusal reports it as ``records_searched``)."""
+        with _translate_db_errors("count_allowed_records"), self._connect() as conn:
+            if filters.is_empty:
+                row = conn.execute(_COUNT_ALL).fetchone()
+            else:
+                query = _COUNT_FILTERED.format(allowed=_ALLOWED_DEF)
+                row = conn.execute(query, _filter_params(filters)).fetchone()
+        return int(row[0]) if row else 0
+
+    # -- searches -------------------------------------------------------------------------------
+
+    def vector_search(
+        self,
+        qvec: Sequence[float],
+        filters: Filters,
+        k: int,
+        strategy: str,
+        model: str,
+        ef_search: int = 100,
+        max_scan_tuples: int = 20000,
+    ) -> list[ScoredChunk]:
+        """Top ``k`` chunks by cosine similarity (score = 1 - cosine distance), best first."""
+        params: dict[str, Any] = {
+            "qvec": format_halfvec(qvec),
+            "model_id": model,
+            "strategy": strategy,
+            "k": k,
+        }
+        if filters.is_empty:
+            query = _VECTOR.format(allowed_cte=_NO_SQL, in_allowed=_NO_SQL)
+        else:
+            query = _VECTOR.format(
+                allowed_cte=sql.Composed([_ALLOWED_DEF, sql.SQL(",")]), in_allowed=_IN_ALLOWED
+            )
+            params.update(_filter_params(filters))
+        # set_config(..., true) is SET LOCAL as a function, so the values can be bound parameters.
+        settings = {"ef_search": str(int(ef_search)), "max_scan_tuples": str(int(max_scan_tuples))}
+        with _translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
+            conn.execute(_SET_HNSW, settings)
+            rows = conn.execute(query, params).fetchall()
+        return [
+            ScoredChunk(
+                chunk_id=row[0],
+                record_id=row[1],
+                score=float(row[2]),
+                source="vector",
+                vector_rank=rank,
+                vector_score=float(row[2]),
+                text=row[3],
+                start_offset=row[4],
+                end_offset=row[5],
+            )
+            for rank, row in enumerate(rows, start=1)
+        ]
+
+    def fulltext_search(
+        self,
+        q_en: str,
+        filters: Filters,
+        k: int,
+        strategy: str,
+        match_any: bool = True,
+    ) -> list[ScoredChunk]:
+        """Top ``k`` chunks by ``ts_rank_cd`` for an English query, best first."""
+        params: dict[str, Any] = {"q": q_en, "strategy": strategy, "k": k, "match_any": match_any}
+        if filters.is_empty:
+            query = _FULLTEXT.format(with_allowed=_NO_SQL, in_allowed=_NO_SQL)
+        else:
+            query = _FULLTEXT.format(
+                with_allowed=sql.SQL("WITH {allowed}").format(allowed=_ALLOWED_DEF),
+                in_allowed=_IN_ALLOWED,
+            )
+            params.update(_filter_params(filters))
+        with _translate_db_errors("fulltext_search"), self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [
+            ScoredChunk(
+                chunk_id=row[0],
+                record_id=row[1],
+                score=float(row[2]),
+                source="fts",
+                fts_rank=rank,
+                fts_score=float(row[2]),
+                text=row[3],
+                start_offset=row[4],
+                end_offset=row[5],
+            )
+            for rank, row in enumerate(rows, start=1)
+        ]
+
+    def find_by_source_id(
+        self, source_id: str, filters: Filters, strategy: str, limit: int = 6
+    ) -> list[ScoredChunk]:
+        """Chunks (in text order) of the recall whose campaign number is ``source_id``.
+
+        Empty when no such recall exists or it does not pass the filters.
+        """
+        params: dict[str, Any] = {"source_id": source_id, "strategy": strategy, "limit": limit}
+        if filters.is_empty:
+            query = _BY_SOURCE_ID.format(with_allowed=_NO_SQL, in_allowed=_NO_SQL)
+        else:
+            query = _BY_SOURCE_ID.format(
+                with_allowed=sql.SQL("WITH {allowed}").format(allowed=_ALLOWED_DEF),
+                in_allowed=_IN_ALLOWED,
+            )
+            params.update(_filter_params(filters))
+        with _translate_db_errors("find_by_source_id"), self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [
+            ScoredChunk(
+                chunk_id=row[0],
+                record_id=row[1],
+                score=EXACT_MATCH_SCORE,
+                source="exact",
+                text=row[2],
+                start_offset=row[3],
+                end_offset=row[4],
+            )
+            for row in rows
+        ]

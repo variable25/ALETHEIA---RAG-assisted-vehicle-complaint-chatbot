@@ -1,0 +1,467 @@
+"""Integration: real SQL of ChunkRepository and HybridRetriever against the local Postgres.
+
+Synthetic data only. Every test runs in ONE transaction on ONE connection opened with the OWNER
+credentials (``POSTGRES_USER`` / ``POSTGRES_PASSWORD`` from the environment or ``.env``) and ends
+with a ROLLBACK, so nothing is ever committed (the Data team shares this database). The repository
+under test uses that same connection. Tests skip when the database is unreachable or the tables do
+not exist (CI).
+
+One test connects as the real API role ``aletheia_api`` to check it can read and cannot write
+(NFR-SEC-03).
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import threading
+import uuid
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from aletheia_api.platform.settings import Settings
+from aletheia_api.repositories.chunk_repo import EMBEDDING_DIM, ChunkRepository, format_halfvec
+from aletheia_api.repositories.db import create_pool
+from aletheia_api.retrieval.hybrid import HybridRetriever
+from aletheia_api.retrieval.models import (
+    Filters,
+    NoMatchingRecordsError,
+    RetrievalSettings,
+    ScoredChunk,
+)
+from dotenv import dotenv_values
+
+pytestmark = pytest.mark.integration
+
+STRATEGY = "default-v1"
+MODEL = "bge-m3"
+
+
+# --- helpers -----------------------------------------------------------------------------------
+
+
+def _owner_dsn() -> str:
+    file_values = dotenv_values(Path(".env"))
+
+    def get(name: str, default: str = "") -> str:
+        return os.environ.get(name) or file_values.get(name) or default
+
+    return psycopg.conninfo.make_conninfo(
+        host=get("POSTGRES_HOST", "localhost"),
+        port=int(get("POSTGRES_PORT", "5432")),
+        dbname=get("POSTGRES_DB", "aletheia"),
+        user=get("POSTGRES_USER", "postgres"),
+        password=get("POSTGRES_PASSWORD") or None,
+        connect_timeout=3,
+    )
+
+
+@pytest.fixture
+def owner_conn() -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
+    try:
+        conn = psycopg.connect(_owner_dsn())
+    except psycopg.Error as exc:
+        pytest.skip(f"local database not reachable ({type(exc).__name__})")
+    try:
+        found = conn.execute(
+            "SELECT to_regclass('public.records'), to_regclass('public.embeddings')"
+        ).fetchone()
+        if found is None or found[0] is None or found[1] is None:
+            pytest.skip("schema tables not present")
+        yield conn
+    finally:
+        conn.rollback()  # never commit: the database is shared
+        conn.close()
+
+
+def basis(index: int, **extra: float) -> list[float]:
+    """Unit vector along axis ``index`` plus small components (``a12=0.3`` adds 0.3 on axis 12)."""
+    vector = [0.0] * EMBEDDING_DIM
+    vector[index] = 1.0
+    for name, value in extra.items():
+        vector[int(name[1:])] = value
+    return vector
+
+
+def letters(n: int, width: int = 8) -> str:
+    """A letters-only token (the English parser keeps it as one word)."""
+    return "".join(chr(97 + (n >> (4 * i)) % 16) for i in range(width)) + "x"
+
+
+@dataclass
+class Corpus:
+    conn: psycopg.Connection[tuple[Any, ...]]
+    suffix: str
+    run_id: uuid.UUID
+
+    def add_record(
+        self,
+        source_id: str,
+        make: str,
+        model: str,
+        year: int = 2021,
+        *,
+        kind: str = "recall",
+        components: Sequence[str] = ("Brakes",),
+        extra_vehicles: Sequence[tuple[str, str, int]] = (),
+    ) -> str:
+        record_id = f"{kind}:{source_id}"
+        self.conn.execute(
+            """INSERT INTO records (id, type, source_id, title, vehicle_summary, body_text, content_hash,
+                   report_date, manufacturer, defect_summary, narrative, source_file, retrieved_at,
+                   last_ingestion_run_id)
+               VALUES (%s, %s::record_type, %s, 'synthetic', 'synthetic vehicle', 'synthetic body',
+                   repeat('a', 64), current_date, 'synthetic', %s, %s, 'synthetic.txt', now(), %s)""",
+            (
+                record_id,
+                kind,
+                source_id,
+                "defect" if kind == "recall" else None,
+                "narrative" if kind == "complaint" else None,
+                self.run_id,
+            ),
+        )
+        for v_make, v_model, v_year in [(make, model, year), *extra_vehicles]:
+            self.conn.execute(
+                """INSERT INTO record_vehicles
+                       (record_id, make, make_display, model, model_display, model_year)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (record_id, v_make, v_make.title(), v_model, v_model.title(), v_year),
+            )
+        for component in components:
+            self.conn.execute(
+                "INSERT INTO record_components (record_id, component, component_raw) VALUES (%s, %s, %s)",
+                (record_id, component, f"{component} (raw)"),
+            )
+        return record_id
+
+    def add_chunk(
+        self,
+        record_id: str,
+        text: str,
+        vector: Sequence[float] | None = None,
+        *,
+        index: int = 0,
+        strategy: str = STRATEGY,
+    ) -> uuid.UUID:
+        row = self.conn.execute(
+            """INSERT INTO chunks (record_id, chunking_strategy, chunk_index, text, start_offset, end_offset,
+                   token_count)
+               VALUES (%s, %s, %s, %s, 0, %s, 5) RETURNING id""",
+            (record_id, strategy, index, text, len(text)),
+        ).fetchone()
+        assert row is not None
+        chunk_id: uuid.UUID = row[0]
+        if vector is not None:
+            self.conn.execute(
+                "INSERT INTO embeddings (chunk_id, embedding_model, vector)"
+                " VALUES (%s, %s, %s::halfvec(1024))",
+                (chunk_id, MODEL, format_halfvec(vector)),
+            )
+        return chunk_id
+
+
+@pytest.fixture
+def corpus(owner_conn: psycopg.Connection[tuple[Any, ...]]) -> Corpus:
+    run = owner_conn.execute(
+        "INSERT INTO ingestion_runs (scope, status, finished_at)"
+        " VALUES ('{}'::jsonb, 'success', now()) RETURNING id"
+    ).fetchone()
+    assert run is not None
+    return Corpus(owner_conn, uuid.uuid4().hex[:8].upper(), run[0])
+
+
+def locked(conn: psycopg.Connection[tuple[Any, ...]]) -> Callable[[], AbstractContextManager[Any]]:
+    """Hand the single test connection to one repository call at a time (calls run in threads)."""
+    lock = threading.RLock()
+
+    @contextmanager
+    def connect() -> Iterator[psycopg.Connection[tuple[Any, ...]]]:
+        with lock:
+            yield conn
+
+    return connect
+
+
+@pytest.fixture
+def repo(corpus: Corpus) -> ChunkRepository:
+    return ChunkRepository(locked(corpus.conn))
+
+
+def record_ids(chunks: Sequence[ScoredChunk]) -> set[str]:
+    return {c.record_id for c in chunks}
+
+
+# --- FR-RET-01: filters are hard constraints inside both searches ------------------------------
+
+
+@pytest.fixture
+def mixed_corpus(corpus: Corpus) -> dict[str, Any]:
+    """Matching records (make A / model T-150), look-alike decoys, and many closer non-matching chunks."""
+    sfx = corpus.suffix
+    make, model = f"MATCH{sfx}", "T-150"
+    token = letters(int(sfx, 16))
+    matching = [
+        corpus.add_record(f"TEST-{sfx}-M{i}", make, model, 2020 + i, components=("Brakes",)) for i in range(3)
+    ]
+    for i, record_id in enumerate(matching):
+        corpus.add_chunk(record_id, f"{token} brake line leak number {i}", basis(1, a0=0.3 + 0.01 * i))
+    # decoys: same make other model, other make same model: each only half of the filter
+    decoy_model = corpus.add_record(f"TEST-{sfx}-D1", make, "OTHER-9", components=("Brakes",))
+    decoy_make = corpus.add_record(f"TEST-{sfx}-D2", f"OTHER{sfx}", model, components=("Brakes",))
+    corpus.add_chunk(decoy_model, f"{token} decoy model", basis(0, a5=0.01))
+    corpus.add_chunk(decoy_make, f"{token} decoy make", basis(0, a6=0.01))
+    # 60 non-matching chunks that are all closer to the query (axis 0) than any matching chunk
+    far = [
+        corpus.add_record(f"TEST-{sfx}-F{i}", f"OTHER{sfx}", "FAR-1", components=("Engine",))
+        for i in range(60)
+    ]
+    for i, record_id in enumerate(far):
+        corpus.add_chunk(record_id, f"unrelated engine text {i}", basis(0, **{f"a{20 + i}": 0.01}))
+    return {"make": make, "model": model, "matching": set(matching), "token": token}
+
+
+@pytest.mark.parametrize("force_index", [False, True])
+def test_FR_RET_01_filtered_vector_results_all_have_the_filtered_make_and_model(
+    corpus: Corpus, repo: ChunkRepository, mixed_corpus: dict[str, Any], force_index: bool
+) -> None:
+    if force_index:
+        corpus.conn.execute("SET LOCAL enable_seqscan = off")
+    filters = Filters(make=mixed_corpus["make"], model=mixed_corpus["model"])
+    rng = random.Random(7)
+    queries = [basis(0), basis(1), basis(0, a1=0.5)] + [
+        [rng.uniform(-1, 1) for _ in range(EMBEDDING_DIM)] for _ in range(5)
+    ]
+
+    for query in queries:
+        results = repo.vector_search(query, filters, 50, STRATEGY, MODEL)
+        assert results, "matching chunks exist, so some must come back"
+        rows = corpus.conn.execute(
+            "SELECT DISTINCT make, model FROM record_vehicles WHERE record_id = ANY(%s)",
+            (list(record_ids(results)),),
+        ).fetchall()
+        # every returned record has a vehicle with the filtered make AND model
+        assert record_ids(results) <= mixed_corpus["matching"]
+        assert (mixed_corpus["make"], mixed_corpus["model"]) in rows
+
+
+@pytest.mark.parametrize("force_index", [False, True])
+def test_FR_RET_01_filters_still_return_matches_when_top_50_unfiltered_are_all_outside(
+    corpus: Corpus, repo: ChunkRepository, mixed_corpus: dict[str, Any], force_index: bool
+) -> None:
+    if force_index:
+        corpus.conn.execute("SET LOCAL enable_seqscan = off")
+    query = basis(0)
+
+    unfiltered = repo.vector_search(query, Filters(), 50, STRATEGY, MODEL)
+    assert len(unfiltered) == 50
+    assert not record_ids(unfiltered) & mixed_corpus["matching"]  # none of the matches is in the top 50
+
+    filtered = repo.vector_search(
+        query, Filters(make=mixed_corpus["make"], model="T-150"), 50, STRATEGY, MODEL
+    )
+
+    assert record_ids(filtered) == mixed_corpus["matching"]
+    assert [c.vector_rank for c in filtered] == [1, 2, 3]
+    assert filtered[0].score >= filtered[-1].score  # best first, cosine similarity
+
+
+def test_FR_RET_01_fulltext_filters_apply_inside_the_query(
+    corpus: Corpus, repo: ChunkRepository, mixed_corpus: dict[str, Any]
+) -> None:
+    token = mixed_corpus["token"]
+    both = repo.fulltext_search(token, Filters(), 50, STRATEGY)
+    assert len(both) == 5  # 3 matching + 2 decoys carry the token
+
+    only = repo.fulltext_search(token, Filters(make=mixed_corpus["make"], model="T-150"), 50, STRATEGY)
+    assert record_ids(only) == mixed_corpus["matching"]
+    assert all(c.source == "fts" for c in only)
+
+
+def test_FR_RET_01_year_and_component_filters(corpus: Corpus, repo: ChunkRepository) -> None:
+    sfx = corpus.suffix
+    make = f"YEARS{sfx}"
+    token = letters(int(sfx, 16) + 1)
+    r2020 = corpus.add_record(f"TEST-{sfx}-Y20", make, "M-1", 2020, components=("Brakes",))
+    r2022 = corpus.add_record(f"TEST-{sfx}-Y22", make, "M-1", 2022, components=("Engine",))
+    # a record with one vehicle outside the year range and one inside: the vehicle rows must match together
+    mixed = corpus.add_record(
+        f"TEST-{sfx}-Y23", make, "M-1", 2019, components=("Brakes",), extra_vehicles=[(make, "M-2", 2023)]
+    )
+    for i, record_id in enumerate((r2020, r2022, mixed)):
+        corpus.add_chunk(record_id, f"{token} text {i}")
+
+    def search(**kwargs: Any) -> set[str]:
+        return record_ids(repo.fulltext_search(token, Filters(make=make, **kwargs), 50, STRATEGY))
+
+    assert search() == {r2020, r2022, mixed}
+    assert search(year_from=2021) == {r2022, mixed}
+    assert search(year_to=2020) == {r2020, mixed}
+    assert search(year_from=2020, year_to=2020) == {r2020}
+    assert search(components=["Brakes"]) == {r2020, mixed}
+    assert search(components=["Engine", "Brakes"]) == {r2020, r2022, mixed}
+    assert search(model="M-2", year_to=2022) == set()  # M-2 exists only in 2023
+    assert search(model="M-2", year_from=2023) == {mixed}
+
+
+def test_FR_RET_01_allowed_exists_and_count_follow_the_filters(corpus: Corpus, repo: ChunkRepository) -> None:
+    sfx = corpus.suffix
+    make = f"COUNT{sfx}"
+    corpus.add_record(f"TEST-{sfx}-C1", make, "M-1", 2021)
+    corpus.add_record(f"TEST-{sfx}-C2", make, "M-1", 2024, extra_vehicles=[(make, "M-2", 2024)])
+
+    assert repo.allowed_exists(Filters(make=make))
+    assert repo.count_allowed_records(Filters(make=make)) == 2  # DISTINCT records, not vehicle rows
+    assert repo.count_allowed_records(Filters(make=make, year_from=2023)) == 1
+    assert not repo.allowed_exists(Filters(make=make, model="NOPE"))
+    assert repo.count_allowed_records(Filters(make=make, model="NOPE")) == 0
+    assert not repo.allowed_exists(Filters(make=f"MISSING{sfx}"))
+    assert repo.allowed_exists(Filters())  # no filter: some record exists (ours)
+    assert repo.count_allowed_records(Filters()) >= 2
+
+
+# --- FR-RET-02: full-text, exact campaign number, end to end -----------------------------------
+
+
+def test_FR_RET_02_fulltext_matches_a_part_name_token_and_ranks_more_terms_higher(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    token = letters(int(sfx, 16) + 2)
+    record = corpus.add_record(f"TEST-{sfx}-T1", f"FTS{sfx}", "M-1")
+    two = corpus.add_chunk(record, f"The {token} leaks near the master cylinder", index=0)
+    one = corpus.add_chunk(record, f"The {token} only", index=1)
+    corpus.add_chunk(record, "nothing relevant here", index=2)
+
+    any_terms = repo.fulltext_search(
+        f"Does the {token} cause a master cylinder leak?", Filters(make=f"FTS{sfx}"), 50, STRATEGY
+    )
+    all_terms = repo.fulltext_search(
+        f"Does the {token} cause a master cylinder leak?",
+        Filters(make=f"FTS{sfx}"),
+        50,
+        STRATEGY,
+        match_any=False,
+    )
+
+    assert [c.chunk_id for c in any_terms] == [two, one]  # more matching terms rank higher
+    assert any_terms[0].score > any_terms[1].score
+    assert all_terms == []  # AND semantics: no chunk has every word of the question
+    assert any_terms[0].text.startswith("The ") and any_terms[0].end_offset == len(any_terms[0].text)
+
+
+def test_FR_RET_02_fulltext_with_only_stop_words_returns_nothing(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    assert repo.fulltext_search("the of and", Filters(), 50, STRATEGY) == []
+
+
+def test_FR_RET_02_exact_campaign_lookup(corpus: Corpus, repo: ChunkRepository) -> None:
+    sfx = corpus.suffix
+    source_id = f"TEST-{sfx}"
+    recall = corpus.add_record(source_id, f"EXACT{sfx}", "M-1", 2021)
+    complaint = corpus.add_record(source_id, f"EXACT{sfx}", "M-1", 2021, kind="complaint")
+    c0 = corpus.add_chunk(recall, "first", index=0)
+    c1 = corpus.add_chunk(recall, "second", index=1)
+    corpus.add_chunk(recall, "third", index=2)
+    corpus.add_chunk(recall, "other strategy", index=0, strategy="alt-v2")
+    corpus.add_chunk(complaint, "complaint with the same number", index=0)
+
+    found = repo.find_by_source_id(source_id, Filters(), STRATEGY, limit=2)
+    assert [c.chunk_id for c in found] == [c0, c1]  # text order, capped
+    assert {c.record_id for c in found} == {recall}  # recalls only, one strategy only
+    assert all(c.source == "exact" for c in found)
+
+    assert repo.find_by_source_id(source_id, Filters(make=f"EXACT{sfx}"), STRATEGY)
+    assert repo.find_by_source_id(source_id, Filters(make=f"OTHER{sfx}"), STRATEGY) == []  # filters apply
+    assert repo.find_by_source_id(f"MISSING-{sfx}", Filters(), STRATEGY) == []
+
+
+async def test_FR_RET_02_hybrid_end_to_end_campaign_first_and_filters(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    campaign = f"99V{int(sfx, 16) % 1000:03d}000"  # year 99 does not occur in the real data
+    make = f"E2E{sfx}"
+    token = letters(int(sfx, 16) + 3)
+    target = corpus.add_record(campaign, make, "M-1", 2021)
+    target_chunk = corpus.add_chunk(target, "an unrelated first paragraph", basis(7), index=0)
+    others = []
+    for i in range(5):
+        record = corpus.add_record(f"TEST-{sfx}-E{i}", make, "M-1", 2021)
+        others.append(corpus.add_chunk(record, f"{token} brake text {i}", basis(0, **{f"a{30 + i}": 0.01})))
+
+    class QueryEmbedder:
+        async def aembed(self, texts: list[str]) -> list[list[float]]:
+            return [basis(0) for _ in texts]
+
+    retriever = HybridRetriever(repo, QueryEmbedder(), lambda: RetrievalSettings())
+    filters = Filters(make=make)
+
+    result = await retriever.retrieve(
+        f"{token} problems, and what about recall {campaign.lower()}?", None, filters
+    )
+
+    assert result[0].chunk_id == target_chunk and result[0].source == "exact"
+    assert {c.chunk_id for c in result[1:]} == set(others)
+    assert all(c.source == "fused" and c.vector_rank and c.fts_rank for c in result[1:])
+    assert [c.chunk_id for c in result].count(target_chunk) == 1
+
+    # vector-only and fts-only modes both work against the real SQL
+    vector_only = await retriever.retrieve("brakes", None, filters, RetrievalSettings(mode="vector"))
+    assert {c.chunk_id for c in vector_only} == {target_chunk, *others}
+    fts_only = await retriever.retrieve(token, None, filters, RetrievalSettings(mode="fts"))
+    assert {c.chunk_id for c in fts_only} == set(others)
+
+    # filters that match nothing: an error before any search
+    with pytest.raises(NoMatchingRecordsError):
+        await retriever.retrieve("brakes", None, Filters(make=f"NOSUCH{sfx}"))
+
+
+# --- NFR-SEC-03: the real API role ------------------------------------------------------------
+
+
+@pytest.fixture
+def api_settings() -> Settings:
+    settings = Settings()
+    try:
+        with psycopg.connect(settings.database_dsn(connect_timeout=2)) as conn:
+            conn.execute("SELECT 1")
+    except psycopg.Error as exc:
+        pytest.skip(f"database or role aletheia_api not reachable ({type(exc).__name__})")
+    return settings
+
+
+def test_NFR_SEC_03_api_role_can_search_but_not_modify_source_tables(api_settings: Settings) -> None:
+    pool = create_pool(api_settings, max_size=2)
+    pool.open(wait=True, timeout=5)
+    try:
+        repo = ChunkRepository(pool.connection)
+        nobody = Filters(make=f"NOSUCH{uuid.uuid4().hex[:8]}")
+
+        # read paths work under the API role, including the HNSW session settings
+        assert repo.allowed_exists(nobody) is False
+        assert repo.count_allowed_records(nobody) == 0
+        assert repo.vector_search(basis(0), nobody, 50, STRATEGY, MODEL) == []
+        assert repo.fulltext_search("brake", nobody, 50, STRATEGY) == []
+        assert repo.find_by_source_id("00V000000", nobody, STRATEGY) == []
+        assert isinstance(repo.vector_search(basis(0), Filters(), 5, STRATEGY, MODEL), list)
+
+        # write paths are refused by the database (nothing could be written anyway: the rows are invalid)
+        statements = [
+            "INSERT INTO chunks (record_id, chunking_strategy, chunk_index, text, start_offset,"
+            " end_offset, token_count) VALUES ('x', 'x', 0, 'x', 0, 1, 1)",
+            "UPDATE records SET title = title WHERE false",
+            "DELETE FROM chunks WHERE false",
+            "DELETE FROM embeddings WHERE false",
+        ]
+        for statement in statements:
+            with pool.connection() as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(statement)  # type: ignore[arg-type]
+    finally:
+        pool.close()
