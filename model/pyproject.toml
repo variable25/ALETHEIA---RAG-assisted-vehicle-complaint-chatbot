@@ -14,8 +14,7 @@ dependencies = [
 # Local models (BGE-M3, bge-reranker-v2-m3). Not installed in CI; tests mock them.
 local = [
     "torch>=2.5",
-    "sentence-transformers>=3.3",
-    "FlagEmbedding>=1.3",
+    "sentence-transformers>=6.0",
 ]
 tracing = ["langfuse>=2.55"]
 
