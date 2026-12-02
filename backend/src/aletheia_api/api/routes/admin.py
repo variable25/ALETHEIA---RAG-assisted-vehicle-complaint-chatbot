@@ -21,8 +21,18 @@ from aletheia_api.services.configs import ConfigNotFoundError, ConfigView, Embed
 from aletheia_api.services.container import (
     get_admin_auth,
     get_config_registry,
+    get_eval_service,
     get_feedback_service,
     get_ingestion_service,
+)
+from aletheia_api.services.evals import (
+    Comparison,
+    ConfigNotActiveError,
+    CostConfirmationRequiredError,
+    DuplicateRunError,
+    EvalRunInProgressError,
+    EvalRunView,
+    TestSetNotFoundError,
 )
 from aletheia_api.services.feedback import Costs
 from aletheia_api.services.ingestion import (
@@ -217,3 +227,158 @@ async def cancel_ingestion_run(
     if result == "not_running":
         raise ApiError(ErrorCode.CONFLICT, "That run is not running, so it cannot be cancelled.", 409)
     return _run_out(report)
+
+
+# --- evaluation runs (FR-EVAL-06, FR-EVAL-07, NFR-COST-03; UC-08) -------------------------------------
+
+
+class EvalRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config_id: uuid.UUID
+    test_set_version: str = Field(min_length=1, max_length=40)
+    confirm_cost: bool = False
+
+
+class EvalProgress(BaseModel):
+    done: int
+    total: int
+    errors: int
+
+
+class EvalRunOut(BaseModel):
+    id: uuid.UUID
+    config_id: uuid.UUID
+    config_name: str
+    test_set_version: str
+    status: str
+    progress: EvalProgress
+    started_at: datetime.datetime
+    duration_s: float | None = None
+    cost_estimate_eur: float | None = None
+    cost_eur: float | None = None
+    git_commit: str | None = None
+    prompt_versions: dict[str, str]
+    model_names: dict[str, str]
+    metrics: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class ChangedQuestionOut(BaseModel):
+    question_id: str
+    question: str
+    base_outcome: str
+    other_outcome: str
+    base_answer: str
+    other_answer: str
+
+
+class EvalComparisonOut(BaseModel):
+    base: EvalRunOut
+    other: EvalRunOut
+    deltas: dict[str, float]
+    changed_questions: list[ChangedQuestionOut]
+
+
+def _eval_out(view: EvalRunView) -> EvalRunOut:
+    r = view.run
+    return EvalRunOut(
+        id=r.id,
+        config_id=r.config_id,
+        config_name=r.config_name,
+        test_set_version=r.test_set_version,
+        status=r.status,
+        progress=EvalProgress(done=r.done, total=max(view.total, r.done), errors=r.errors),
+        started_at=r.started_at,
+        duration_s=r.duration_s,
+        cost_estimate_eur=r.cost_estimate_eur,
+        cost_eur=r.cost_eur,
+        git_commit=r.git_commit,
+        prompt_versions={str(k): str(v) for k, v in r.prompt_versions.items()},
+        model_names={str(k): str(v) for k, v in r.model_names.items()},
+        metrics=r.metrics,
+        error=r.error,
+    )
+
+
+def _comparison_out(c: Comparison) -> EvalComparisonOut:
+    return EvalComparisonOut(
+        base=_eval_out(c.base),
+        other=_eval_out(c.other),
+        deltas=c.deltas,
+        changed_questions=[
+            ChangedQuestionOut(**{name: getattr(q, name) for name in ChangedQuestionOut.model_fields})
+            for q in c.changed_questions
+        ],
+    )
+
+
+@router.get("/eval-runs", summary="Evaluation runs, newest first (FR-EVAL-07)")
+async def list_eval_runs(request: Request, _: AdminUser = Depends(require_admin)) -> list[EvalRunOut]:  # noqa: B008
+    try:
+        views = await asyncio.to_thread(get_eval_service(request.app).list_runs)
+    except RetrievalError:
+        raise _unavailable() from None
+    return [_eval_out(v) for v in views]
+
+
+@router.post("/eval-runs", status_code=202, summary="Start an eval run; returns the cost estimate")
+async def start_eval_run(
+    body: EvalRunRequest,
+    request: Request,
+    _: AdminUser = Depends(require_admin),  # noqa: B008
+) -> EvalRunOut:
+    service = get_eval_service(request.app)
+    try:
+        view = await asyncio.to_thread(
+            service.start, body.config_id, body.test_set_version, body.confirm_cost
+        )
+    except ConfigNotFoundError:
+        raise ApiError(ErrorCode.NOT_FOUND, DEFAULT_MESSAGES[ErrorCode.NOT_FOUND], 404) from None
+    except TestSetNotFoundError:
+        raise ApiError(ErrorCode.NOT_FOUND, "That test-set version does not exist.", 404) from None
+    except ConfigNotActiveError:
+        raise ApiError(
+            ErrorCode.CONFLICT, "Activate this config first: questions are answered with the active one.", 409
+        ) from None
+    except EvalRunInProgressError:
+        raise ApiError(ErrorCode.RUN_IN_PROGRESS, DEFAULT_MESSAGES[ErrorCode.RUN_IN_PROGRESS], 409) from None
+    except CostConfirmationRequiredError as exc:
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            f"The estimated cost is {exc.estimate_eur:.2f} EUR. Confirm to start.",
+            409,
+            details={"estimate_eur": exc.estimate_eur, "reason": "cost_confirmation_required"},
+        ) from None
+    except DuplicateRunError as exc:
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            "This config already ran on this test set. Confirm to run it again.",
+            409,
+            details={"existing_run_id": str(exc.existing_run_id), "reason": "duplicate_run"},
+        ) from None
+    except RetrievalError:
+        raise _unavailable() from None
+    return _eval_out(view)
+
+
+@router.get("/eval-runs/{run_id}", summary="One run, or a comparison with compare_with (FR-EVAL-07)")
+async def get_eval_run(
+    run_id: uuid.UUID,
+    request: Request,
+    compare_with: uuid.UUID | None = None,
+    _: AdminUser = Depends(require_admin),  # noqa: B008
+) -> EvalRunOut | EvalComparisonOut:
+    service = get_eval_service(request.app)
+    try:
+        if compare_with is not None:
+            comparison = await asyncio.to_thread(service.compare, run_id, compare_with)
+            if comparison is None:
+                raise ApiError(ErrorCode.NOT_FOUND, DEFAULT_MESSAGES[ErrorCode.NOT_FOUND], 404)
+            return _comparison_out(comparison)
+        view = await asyncio.to_thread(service.get_run, run_id)
+    except RetrievalError:
+        raise _unavailable() from None
+    if view is None:
+        raise ApiError(ErrorCode.NOT_FOUND, DEFAULT_MESSAGES[ErrorCode.NOT_FOUND], 404)
+    return _eval_out(view)
