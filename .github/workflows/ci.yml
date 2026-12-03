@@ -60,6 +60,43 @@ jobs:
             echo "No migrations yet"
           fi
 
+  frontend:
+    name: frontend (types, tests, build, axe)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.25.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Types
+        run: pnpm lint
+      - name: Unit tests
+        run: pnpm test
+      - name: Build
+        run: pnpm build
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Accessibility, pages that need no API (QA-12, NFR-USE-02)
+        working-directory: .
+        run: |
+          if [ ! -f qa/e2e/test_axe_static.py ]; then echo "No static axe test yet"; exit 0; fi
+          (cd frontend && pnpm start > /tmp/next.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf http://localhost:3000 >/dev/null && break; sleep 2; done
+          uv run --package aletheia-qa --with playwright==1.49.1 python -m playwright install --with-deps chromium
+          E2E_URL=http://localhost:3000 AXE_PATH=frontend/node_modules/axe-core/axe.min.js \
+            uv run --package aletheia-qa --with playwright==1.49.1 python -m pytest qa/e2e/test_axe_static.py -p no:cacheprovider -o addopts=""
+
   secrets:
     name: secret scan (NFR-SEC-01)
     runs-on: ubuntu-latest
