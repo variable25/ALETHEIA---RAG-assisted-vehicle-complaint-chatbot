@@ -1,0 +1,288 @@
+{
+  "judge_model": "mistral-small-latest",
+  "run": "run-20261203-173220-03951ecf.json",
+  "summary": {
+    "faithfulness": 0.8939393939393939,
+    "citation_precision": 0.8636363636363636,
+    "answer_relevance": 0.9636363636363636,
+    "answers_judged": 55,
+    "unclear_verdicts": 0
+  },
+  "per_question": {
+    "EN-001": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-002": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-003": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-004": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-005": {
+      "faithfulness": 0.5,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-006": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-007": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-008": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-009": {
+      "faithfulness": 1.0,
+      "citation_precision": 0.5,
+      "relevant": true
+    },
+    "EN-010": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-011": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-012": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-013": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-014": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-015": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-016": {
+      "faithfulness": 0.5,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-017": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-018": {
+      "faithfulness": 0.5,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-019": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-020": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-021": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-022": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-023": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-024": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-025": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-026": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-027": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-028": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-029": {
+      "faithfulness": 0.6666666666666666,
+      "citation_precision": 0.0,
+      "relevant": true
+    },
+    "EN-030": {
+      "faithfulness": 0.6666666666666666,
+      "citation_precision": 0.6666666666666666,
+      "relevant": true
+    },
+    "EN-031": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-032": {
+      "faithfulness": 0.5,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-033": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-034": {
+      "faithfulness": 0.5,
+      "citation_precision": 0.0,
+      "relevant": true
+    },
+    "EN-035": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-036": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-037": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-038": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": false
+    },
+    "EN-039": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "EN-040": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-001": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-002": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-003": {
+      "faithfulness": 0.5,
+      "citation_precision": 0.5,
+      "relevant": true
+    },
+    "DE-004": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-005": {
+      "faithfulness": 0.3333333333333333,
+      "citation_precision": 0.5,
+      "relevant": true
+    },
+    "DE-006": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-007": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "DE-008": {
+      "faithfulness": 0.5,
+      "citation_precision": 0.0,
+      "relevant": true
+    },
+    "DE-009": {
+      "faithfulness": 1.0,
+      "citation_precision": 0.5,
+      "relevant": true
+    },
+    "DE-010": {
+      "faithfulness": 0.5,
+      "citation_precision": 0.0,
+      "relevant": true
+    },
+    "IN-001": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": true
+    },
+    "IN-002": {
+      "faithfulness": 0.5,
+      "citation_precision": 0.75,
+      "relevant": true
+    },
+    "IN-003": {
+      "faithfulness": 1.0,
+      "citation_precision": 1.0,
+      "relevant": false
+    },
+    "IN-004": {
+      "faithfulness": 1.0,
+      "citation_precision": 0.3333333333333333,
+      "relevant": true
+    },
+    "IN-005": {
+      "faithfulness": 1.0,
+      "citation_precision": 0.75,
+      "relevant": true
+    }
+  }
+}
