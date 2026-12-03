@@ -19,7 +19,7 @@ from aletheia_api.platform.request_id import RequestIdMiddleware
 from aletheia_api.platform.security import BodyLimitMiddleware, SecurityHeadersMiddleware
 from aletheia_api.platform.settings import Settings, get_settings
 from aletheia_api.services.chat import ChatService
-from aletheia_api.services.container import close_resources, get_service
+from aletheia_api.services.container import close_resources, get_service, warm_up_models
 from aletheia_api.services.health import app_checks
 
 
@@ -29,11 +29,17 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     job: asyncio.Task[None] | None = None
     if settings.retention_enabled:  # NFR-PRIV-02: delete old conversations, feedback text and counters daily
         job = asyncio.create_task(run_forever(lambda: get_service(app, "retention")))
+    warm: asyncio.Task[None] | None = None
+    # Tests pass empty readiness checks and fake services: they must never load real models.
+    if settings.warmup_models and app.state.readiness_checks:
+        warm = asyncio.create_task(asyncio.to_thread(warm_up_models, app))
     try:
         yield
     finally:
         if job is not None:
             job.cancel()
+        if warm is not None:
+            warm.cancel()
         close_resources(app)
 
 

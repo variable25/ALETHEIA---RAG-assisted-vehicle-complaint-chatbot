@@ -128,12 +128,22 @@ class RetrievalSettings(BaseModel):
     fts_match: FtsMatch = "any"
     exact_match_boost: bool = True
     max_exact_chunks: int = Field(default=6, ge=1, le=30)
+    # Extra searches limited to the make, model and year the question names (retrieval/vehicle.py).
+    # They are fused with the normal searches, never replace them. When the question asks about
+    # recalls they only look at recalls.
+    vehicle_boost: bool = False
+    vehicle_boost_k: int = Field(default=20, ge=1, le=100)
 
     # --- reranking and relevance threshold (FR-RET-03, FR-RET-04) -------------------------------
     reranker_on: bool = True
     reranker_device: RerankerDevice = "auto"  # used when the reranker is built (create_reranker)
     rerank_top_n: int = Field(default=6, ge=3, le=10)
     rerank_timeout_s: float = Field(default=2.0, gt=0, le=10)
+    # The reranker also reads the full vehicle list of a recall (the chunk shows only the first few).
+    rerank_vehicle_list: bool = False
+    # How many of the ranked chunks the model gets (None: all rerank_top_n). The others still show as
+    # "also retrieved". A 7B model refuses more often when six sources compete.
+    answer_sources: int | None = Field(default=None, ge=1, le=10)
     # Best reranker score (0..1, sigmoid of the logit) below which the question is refused.
     relevance_threshold: float = Field(default=0.0, ge=0, le=1)
     # Best cosine similarity below which the question is refused when no reranker score exists

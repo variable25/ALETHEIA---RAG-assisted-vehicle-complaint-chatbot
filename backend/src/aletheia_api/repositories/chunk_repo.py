@@ -51,6 +51,15 @@ _ALLOWED_DEF = sql.SQL(
 )
 _IN_ALLOWED = sql.SQL("AND ch.record_id IN (SELECT record_id FROM allowed)")
 _NO_SQL = sql.SQL("")
+# Record ids are "recall:<campaign>" or "complaint:<odi>". No percent sign, so no LIKE escaping.
+_ONLY_RECALLS = sql.SQL("AND left(ch.record_id, 7) = 'recall:'")
+_VEHICLE_PAIRS = sql.SQL("SELECT DISTINCT make, model FROM record_vehicles")
+_VEHICLE_LINES = sql.SQL(
+    """SELECT record_id, make_display, model_display, array_agg(DISTINCT model_year ORDER BY model_year)
+FROM record_vehicles WHERE record_id = ANY(%(ids)s::text[])
+GROUP BY record_id, make_display, model_display ORDER BY record_id, make_display, model_display"""
+)
+MAX_VEHICLES_PER_RECORD = 40
 
 _EXISTS_FILTERED = sql.SQL("WITH {allowed} SELECT EXISTS (SELECT 1 FROM allowed)")
 _EXISTS_ALL = sql.SQL("SELECT EXISTS (SELECT 1 FROM records)")
@@ -84,6 +93,7 @@ _VECTOR = sql.SQL(
   FROM embeddings e JOIN chunks ch ON ch.id = e.chunk_id
   WHERE e.embedding_model = %(model_id)s AND ch.chunking_strategy = %(strategy)s
     {vector_filter}
+    {only_recalls}
   ORDER BY {order_by}
   LIMIT %(k)s
 )
@@ -105,6 +115,7 @@ FROM chunks ch,
              END AS query) q
 WHERE ch.tsv @@ q.query AND ch.chunking_strategy = %(strategy)s
   {in_allowed}
+  {only_recalls}
 ORDER BY score DESC, ch.id
 LIMIT %(k)s"""
 )
@@ -193,6 +204,29 @@ class ChunkRepository:
                 row = conn.execute(query, _filter_params(filters)).fetchone()
         return int(row[0]) if row else 0
 
+    def vehicle_pairs(self) -> list[tuple[str, str]]:
+        """Every distinct (make, model) in the database (about 1,300), for ``VehicleCatalog``."""
+        with translate_db_errors("vehicle_pairs"), self._connect() as conn:
+            rows = conn.execute(_VEHICLE_PAIRS).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
+    def vehicle_lines(self, record_ids: Sequence[str]) -> dict[str, str]:
+        """Full vehicle list per record as one line ("Ford Explorer 2020, 2021; Lincoln Aviator 2020").
+
+        A recall chunk lists only its first few vehicles; the reranker needs the whole list to see
+        that a recall also covers the vehicle in the question. At most 40 vehicles per record.
+        """
+        if not record_ids:
+            return {}
+        with translate_db_errors("vehicle_lines"), self._connect() as conn:
+            rows = conn.execute(_VEHICLE_LINES, {"ids": list(dict.fromkeys(record_ids))}).fetchall()
+        parts: dict[str, list[str]] = {}
+        for record_id, make, model, years in rows:
+            items = parts.setdefault(str(record_id), [])
+            if len(items) < MAX_VEHICLES_PER_RECORD:
+                items.append(f"{make} {model} {', '.join(str(y) for y in years)}")
+        return {record_id: "; ".join(items) for record_id, items in parts.items()}
+
     # -- searches -------------------------------------------------------------------------------
 
     def vector_search(
@@ -204,6 +238,7 @@ class ChunkRepository:
         model: str,
         ef_search: int = 100,
         max_scan_tuples: int = 20000,
+        only_recalls: bool = False,
     ) -> list[ScoredChunk]:
         """Top ``k`` chunks by cosine similarity (score = 1 - cosine distance), best first."""
         params: dict[str, Any] = {
@@ -217,8 +252,9 @@ class ChunkRepository:
         else:
             vector_filter = _VECTOR_FILTER
             params.update(_filter_params(filters))
-        indexed = _VECTOR.format(vector_filter=vector_filter, order_by=_ORDER_INDEXED)
-        exact = _VECTOR.format(vector_filter=vector_filter, order_by=_ORDER_EXACT)
+        recalls = _ONLY_RECALLS if only_recalls else _NO_SQL
+        indexed = _VECTOR.format(vector_filter=vector_filter, only_recalls=recalls, order_by=_ORDER_INDEXED)
+        exact = _VECTOR.format(vector_filter=vector_filter, only_recalls=recalls, order_by=_ORDER_EXACT)
         # set_config(..., true) is SET LOCAL as a function, so the values can be bound parameters.
         settings = {"ef_search": str(int(ef_search)), "max_scan_tuples": str(int(max_scan_tuples))}
         with translate_db_errors("vector_search"), self._connect() as conn, conn.transaction():
@@ -255,15 +291,18 @@ class ChunkRepository:
         k: int,
         strategy: str,
         match_any: bool = True,
+        only_recalls: bool = False,
     ) -> list[ScoredChunk]:
         """Top ``k`` chunks by ``ts_rank_cd`` for an English query, best first."""
         params: dict[str, Any] = {"q": q_en, "strategy": strategy, "k": k, "match_any": match_any}
+        recalls = _ONLY_RECALLS if only_recalls else _NO_SQL
         if filters.is_empty:
-            query = _FULLTEXT.format(with_allowed=_NO_SQL, in_allowed=_NO_SQL)
+            query = _FULLTEXT.format(with_allowed=_NO_SQL, in_allowed=_NO_SQL, only_recalls=recalls)
         else:
             query = _FULLTEXT.format(
                 with_allowed=sql.SQL("WITH {allowed}").format(allowed=_ALLOWED_DEF),
                 in_allowed=_IN_ALLOWED,
+                only_recalls=recalls,
             )
             params.update(_filter_params(filters))
         with translate_db_errors("fulltext_search"), self._connect() as conn:
