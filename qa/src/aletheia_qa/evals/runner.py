@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import os
 import stat
@@ -187,7 +188,10 @@ async def ask(client: httpx.AsyncClient, case: TestCase, base_url: str) -> Quest
                     raw = (await response.aread()).decode("utf-8", "replace")[:300]
                     return _failed(case, started, f"HTTP {response.status_code}: {raw}")
                 tail = ""
-                async for piece in response.aiter_text():
+                # Decode UTF-8 ourselves: a missing or wrong charset gave mojibake (2026-12-03).
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                async for raw_piece in response.aiter_bytes():
+                    piece = decoder.decode(raw_piece)
                     tail = (tail + piece)[-64:]
                     if first_token is None and "event: token" in tail:
                         first_token = time.perf_counter() - started
