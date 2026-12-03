@@ -16,6 +16,9 @@ export default function PrivacyPage() {
         <p>{t("privacy.body2")}</p>
         <p>{t("privacy.body3")}</p>
         <p>{t("privacy.body4")}</p>
+        <p>{t("privacy.body5")}</p>
+        <p>{t("privacy.body6")}</p>
+        <p>{t("privacy.body7")}</p>
       </div>
     </main>
   );
