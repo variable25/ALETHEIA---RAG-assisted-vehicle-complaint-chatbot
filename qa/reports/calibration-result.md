@@ -1,6 +1,6 @@
 # QA-08 calibration result (2026-12-03)
 
-Hand labels: Abhishek, `calibration-20-v3.xlsx` (20 rows, 16 answers + 4 refusals). Judge: local Ollama qwen2.5:7b-instruct, temperature 0, judging against the **full record text** and **repaired UTF-8** answers (so the old garbled-German bug is not a factor). Run: `run-20261203-103435-51790e81` (v4, temperature 0). Script: `qa/scripts/calibrate_labels.py`; per-row numbers in `calibration-result.json`. Judge verdict = every claim (or every citation) supported, i.e. score 1.0.
+Hand labels: Abhishek, `calibration-20-final.xlsx` (20 rows, 16 answers + 4 refusals). Judge: local Ollama qwen2.5:7b-instruct, temperature 0, judging against the **full record text** and **repaired UTF-8** answers (so the old garbled-German bug is not a factor). Run: `run-20261203-103435-51790e81` (v4, temperature 0). Script: `qa/scripts/calibrate_labels.py`; per-row numbers in `calibration-result.json`. Judge verdict = every claim (or every citation) supported, i.e. score 1.0.
 
 | Question | Agreement with hand labels | Needed (FR-EVAL-05) | Result |
 |---|---|---|---|
