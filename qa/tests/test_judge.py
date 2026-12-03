@@ -33,9 +33,16 @@ def test_FR_EVAL_04_faithfulness_is_supported_claims_over_claims() -> None:
 
 def test_FR_EVAL_05_calibration_accepts_at_80_percent_agreement() -> None:
     labels = {f"a{i}": True for i in range(5)}
-    good = {**{k: True for k in list(labels)[:4]}, "a4": False}
+    good: dict[str, bool | None] = {**{k: True for k in list(labels)[:4]}, "a4": False}
     result = calibrate(labels, good)
     assert (result.agreement, result.accepted, result.disagreements) == (0.8, True, ["a4"])
     assert calibrate(labels, {**good, "a3": None}).accepted is False
     with pytest.raises(ValueError):
         calibrate({}, {})
+
+
+def test_FR_EVAL_04_a_marker_after_the_full_stop_belongs_to_the_sentence_before_it() -> None:
+    from aletheia_qa.judge.judge import cited_sentences
+
+    answer = "The hose leaks. [1] The fix is free. [2][3] Nothing else."
+    assert cited_sentences(answer) == [("The hose leaks.", [1]), ("The fix is free.", [2, 3])]

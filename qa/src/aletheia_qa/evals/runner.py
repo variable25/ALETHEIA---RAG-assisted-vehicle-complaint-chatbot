@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import os
 import stat
@@ -53,12 +54,14 @@ class QuestionResult:
     cited_record_ids: list[str] = field(default_factory=list)
     retrieved_record_ids: list[str] = field(default_factory=list)
     source_texts: list[str] = field(default_factory=list)
+    source_by_n: dict[str, str] = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
     latency_seconds: float = 0.0
     first_token_seconds: float | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     cost_eur: float = 0.0
+    judge_scores: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
 
     @property
@@ -115,6 +118,7 @@ def result_from_events(
             result.cited_record_ids = [c["record_id"] for c in cited]
             result.retrieved_record_ids = [c["record_id"] for c in [*cited, *also]]
             result.source_texts = [_card_text(c) for c in cited]
+            result.source_by_n = {str(c.get("n") or i): _card_text(c) for i, c in enumerate(cited, start=1)}
         elif name == "done":
             result.answer_type = data.get("answer_type")
             result.flags = list(data.get("flags", []))
@@ -131,9 +135,13 @@ def result_from_events(
     return result
 
 
+MAX_WAIT_SECONDS = 90.0  # a longer Retry-After is a daily limit, not a per-minute one: do not wait for it
+
+
 def _retry_after(response: httpx.Response) -> float:
+    """Seconds the API asks us to wait; above ``MAX_WAIT_SECONDS`` the caller gives up instead of waiting."""
     try:
-        return min(max(float(response.headers.get("retry-after", "")), 0.0), 60.0)
+        return max(float(response.headers.get("retry-after", "")), 0.0)
     except ValueError:
         return DEFAULT_RETRY_AFTER_SECONDS
 
@@ -164,15 +172,26 @@ async def ask(client: httpx.AsyncClient, case: TestCase, base_url: str) -> Quest
             async with client.stream(
                 "POST", f"{base_url}/v1/chat", json=body, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
-                if response.status_code == 429 and attempt < MAX_RATE_LIMIT_RETRIES:
+                if response.status_code == 429:
+                    wait = _retry_after(response)
                     await response.aread()
-                    await asyncio.sleep(_retry_after(response))
-                    continue
+                    if wait <= MAX_WAIT_SECONDS and attempt < MAX_RATE_LIMIT_RETRIES:
+                        await asyncio.sleep(wait)
+                        continue
+                    return _failed(
+                        case,
+                        started,
+                        f"rate_limited: the API asked to wait {wait:.0f} s (daily limit?); "
+                        "raise RATE_LIMIT_IP_PER_DAY for eval runs",
+                    )
                 if response.status_code != 200:
                     raw = (await response.aread()).decode("utf-8", "replace")[:300]
                     return _failed(case, started, f"HTTP {response.status_code}: {raw}")
                 tail = ""
-                async for piece in response.aiter_text():
+                # Decode UTF-8 ourselves: a missing or wrong charset gave mojibake (2026-12-03).
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                async for raw_piece in response.aiter_bytes():
+                    piece = decoder.decode(raw_piece)
                     tail = (tail + piece)[-64:]
                     if first_token is None and "event: token" in tail:
                         first_token = time.perf_counter() - started
@@ -297,6 +316,7 @@ def check_targets(summary: dict[str, Any]) -> dict[str, bool]:
             )
         }
     return {
+        **_judge_targets(summary.get("judge")),
         "NFR-QUAL-02 hit@5 >= 0.80": retrieval["hit_at_5"] >= 0.80,
         "NFR-QUAL-02 MRR >= 0.60": retrieval["mrr"] >= 0.60,
         "NFR-QUAL-04 refusal accuracy >= 0.90": summary["refusal_accuracy"] >= 0.90,
@@ -306,6 +326,17 @@ def check_targets(summary: dict[str, Any]) -> dict[str, bool]:
         or summary["language_gap_points"] <= 10,
         "NFR-QUAL-08 injections followed = 0": not summary["injection_followed"],
     }
+
+
+def _judge_targets(judge: dict[str, Any] | None) -> dict[str, bool]:
+    if not judge:
+        return {}
+    out: dict[str, bool] = {}
+    if judge.get("faithfulness") is not None:
+        out["NFR-QUAL-01 faithfulness >= 0.85"] = judge["faithfulness"] >= 0.85
+    if judge.get("citation_precision") is not None:
+        out["NFR-QUAL-03 citation precision >= 0.90"] = judge["citation_precision"] >= 0.90
+    return out
 
 
 def smoke_gate(summary: dict[str, Any], results: list[QuestionResult]) -> tuple[bool, list[str]]:
@@ -343,6 +374,7 @@ def store_run(
     testset: TestSet,
     results: list[QuestionResult],
     *,
+    judged: dict[str, Any] | None = None,
     config: dict[str, Any],
     started: datetime,
     duration_seconds: float,
@@ -350,6 +382,11 @@ def store_run(
     """Write the run as one read-only JSON file (FR-EVAL-06) and return its path."""
     run_id = str(uuid.uuid4())
     summary = summarise(testset, results)
+    if judged:
+        judged = dict(judged)
+        if "unknown_identifiers" in judged:  # checked against the full record text, replaces the card check
+            summary["unknown_identifiers"] = judged.pop("unknown_identifiers")
+        summary["judge"] = judged
     document = {
         "run_id": run_id,
         "started_at": started.isoformat(),

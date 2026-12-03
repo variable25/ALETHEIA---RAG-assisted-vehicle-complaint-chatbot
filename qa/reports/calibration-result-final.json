@@ -1,0 +1,166 @@
+{
+  "judge_model": "qwen2.5:7b-instruct",
+  "run": "run-20261203-103435-51790e81.json",
+  "summary": {
+    "faithful": {
+      "rows": 16,
+      "agreed": 8,
+      "agreement": 0.5,
+      "accepted_at_80_percent": false,
+      "disagreements": [
+        "DE-001",
+        "DE-002",
+        "DE-003",
+        "DE-008",
+        "EN-009",
+        "EN-013",
+        "EN-014",
+        "IN-002"
+      ]
+    },
+    "citations": {
+      "rows": 16,
+      "agreed": 10,
+      "agreement": 0.625,
+      "accepted_at_80_percent": false,
+      "disagreements": [
+        "DE-003",
+        "DE-008",
+        "EN-009",
+        "EN-016",
+        "IN-002",
+        "IN-005"
+      ]
+    }
+  },
+  "rows": {
+    "IN-002": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.3333333333333333,
+      "judge_citation_precision": 0.75
+    },
+    "EN-003": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 1.0,
+      "judge_citation_precision": 1.0
+    },
+    "DE-001": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.0,
+      "judge_citation_precision": 1.0
+    },
+    "DE-003": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 0.0
+    },
+    "DE-002": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 1.0
+    },
+    "EN-025": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 1.0,
+      "judge_citation_precision": 1.0
+    },
+    "DE-007": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 1.0,
+      "judge_citation_precision": 1.0
+    },
+    "EN-013": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 1.0
+    },
+    "EN-016": {
+      "hand": [
+        "N",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 0.0
+    },
+    "EN-014": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 1.0
+    },
+    "IN-005": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 1.0,
+      "judge_citation_precision": 0.125
+    },
+    "EN-009": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 0.5
+    },
+    "DE-005": {
+      "hand": [
+        "N",
+        "N"
+      ],
+      "judge_faithfulness": 0.5,
+      "judge_citation_precision": 0.0
+    },
+    "IN-004": {
+      "hand": [
+        "N",
+        "N"
+      ],
+      "judge_faithfulness": 0.6666666666666666,
+      "judge_citation_precision": 0.3333333333333333
+    },
+    "EN-026": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 1.0,
+      "judge_citation_precision": 1.0
+    },
+    "DE-008": {
+      "hand": [
+        "Y",
+        "Y"
+      ],
+      "judge_faithfulness": 0.0,
+      "judge_citation_precision": 0.0
+    }
+  }
+}

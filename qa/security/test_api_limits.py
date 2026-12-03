@@ -126,3 +126,23 @@ def test_NFR_AVL_04_the_21st_question_in_a_minute_is_answered_with_429_and_retry
                 break
     assert 429 in codes and codes.index(429) >= 20
     assert retry_after is not None and 1 <= int(retry_after) <= 60
+
+
+CAP_ZERO = os.environ.get("ALETHEIA_API_SPEND_CAP_ZERO") == "1"
+
+
+@needs_api
+@needs_disposable
+@pytest.mark.skipif(
+    not CAP_ZERO, reason="set ALETHEIA_API_SPEND_CAP_ZERO=1 (API started with DAILY_SPEND_CAP_EUR=0)"
+)
+def test_NFR_SEC_08_with_the_daily_cap_reached_a_real_question_gets_spend_cap_reached_and_no_answer() -> None:
+    with httpx.Client(timeout=60) as client:
+        response = client.post(
+            f"{BASE_URL}/v1/chat",
+            json={"question": "Which recall covers airbag problems on the Ford F-150 2021?"},
+        )
+    body = response.text
+    assert "spend_cap_reached" in body
+    assert "Traceback" not in body
+    assert "event: token" not in body and "event: sources" not in body  # nothing was generated or cited

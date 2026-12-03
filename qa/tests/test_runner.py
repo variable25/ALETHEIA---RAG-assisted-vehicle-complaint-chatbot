@@ -205,3 +205,41 @@ def test_FR_EVAL_02_a_run_where_every_question_failed_meets_no_target() -> None:
     ]
     summary = summarise(TESTSET.subset(["Q1"]), failed)
     assert not any(check_targets(summary).values())
+
+
+def test_FR_EVAL_02_a_daily_rate_limit_fails_the_question_at_once_instead_of_waiting() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(429, headers={"retry-after": "10045"}, json={"error": {}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = asyncio.run(run_testset(TESTSET.subset(["Q1"]), "http://api", client=client))
+    assert calls["n"] == 1
+    assert results[0].status == "failed" and "rate_limited" in (results[0].error or "")
+
+
+def test_FR_EVAL_02_utf8_answers_survive_a_stream_that_declares_another_charset() -> None:
+    """German answers must be stored as written, not as mojibake (2026-12-03 finding)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _stream("answer", "Der Rückruf gilt für 2021-2022 · Ford [1].", ["recall:1"])
+        return httpx.Response(
+            200,
+            content=body.encode("utf-8"),
+            headers={"content-type": "text/event-stream; charset=iso-8859-1"},
+        )
+
+    case = TestCase(
+        id="Q5",
+        question="Rückruf?",
+        language="de",
+        expected_behavior="answer",
+        expected_record_ids=["recall:1"],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = asyncio.run(
+        run_testset(TestSet(version="1", draft=True, path="x", cases=[case]), "http://api", client=client)
+    )
+    assert results[0].answer == "Der Rückruf gilt für 2021-2022 · Ford [1]."
