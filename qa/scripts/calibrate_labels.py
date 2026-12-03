@@ -5,7 +5,7 @@
         --bodies qa/runs/bodies.json --out qa/reports/calibration-result.json
 
 ``--bodies`` is a JSON object {record_id: full body_text} read from the database (read-only). Only rows whose
-was an answer (not a refusal) are compared. Judge verdict = every claim or citation supported (score 1.0).
+answer was an answer (not a refusal) are compared. Judge verdict = every claim or citation supported.
 """
 
 import argparse
