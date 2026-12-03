@@ -85,7 +85,7 @@ def main() -> int:
         }
     if isinstance(complete, MistralJudge):
         print(
-            f"Mistral calls {complete.calls}, tokens in {complete.input_tokens}, out {complete.output_tokens}, "
+            f"Mistral: {complete.calls} calls tokens {complete.input_tokens} in, {complete.output_tokens} out, "
             f"ledger EUR {complete.spent():.4f}"
         )
     document = {"judge_model": model, "run": args.run.name, "summary": summary, "rows": per_row}
