@@ -191,3 +191,20 @@ def test_NFR_QUAL_05_identifier_that_is_in_no_cited_source_is_removed_in_german_
     result = check_sentence(_DE_010, sources)
     assert result.unknown_identifiers == ["22V702000"]
     assert not result.deliverable
+
+
+# --- full campaign numbers (manual test: "21V354" instead of 21V354000) --------------------------------
+
+
+def test_FR_GEN_03_a_short_campaign_number_is_written_in_full_when_the_sources_have_it() -> None:
+    sources = [source(1, "21V354000", "Recall 21V354000: the airbag may fail.")]
+    result = check_sentence("Recall 21V354 covers the airbag [1].", sources)
+    assert result.text == "Recall 21V354000 covers the airbag [1]."
+    assert result.deliverable
+
+
+def test_FR_GEN_03_a_full_campaign_number_is_left_as_it_is_and_an_unknown_short_one_is_removed() -> None:
+    sources = [source(1, "21V354000", "Recall 21V354000: the airbag may fail.")]
+    assert check_sentence("Recall 21V354000 [1].", sources).text == "Recall 21V354000 [1]."
+    unknown = check_sentence("Recall 21V999 [1].", sources)
+    assert unknown.unknown_identifiers == ["21V999"] and not unknown.deliverable

@@ -1532,3 +1532,47 @@ async def test_FR_RET_03_reranker_reads_the_original_question_when_the_translati
     rig.service._config = lambda: config  # type: ignore[attr-defined]
     await with_translator(rig, FakeTranslator(None)).run(question=GERMAN_QUESTION)
     assert rig.ranker.questions == [GERMAN_QUESTION]
+
+
+# --- note for an answer that shows only a selection of many records (FR-GEN-06) --------------------
+
+
+class FakeNote:
+    def __init__(self, text: str | None) -> None:
+        self.text = text
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def note(self, texts: Any, filters: Any, language: Any, cited: list[str]) -> str | None:
+        self.calls.append((texts, filters, language, cited))
+        return self.text
+
+
+async def test_FR_GEN_06_the_selection_note_is_part_of_the_answer_text_and_has_no_citation() -> None:
+    rig = Rig()
+    fake = FakeNote("Showing 1 of 93 matching recalls for Mercedes-Benz model year 2021. Narrow down.")
+    rig.service._selection = fake  # type: ignore[attr-defined]
+    events = await rig.run()
+    text = delivered_text(events)
+    assert text.endswith(
+        "\n\nShowing 1 of 93 matching recalls for Mercedes-Benz model year 2021. Narrow down."
+    )
+    assert "[" not in text.rsplit("\n\n", 1)[1]  # the template sentence carries no citation
+    assert fake.calls[0][3] == ["recall:R2"]  # the cited records
+    assert data(events, "done")["answer_type"] == "answer"
+    assert [e.event for e in events][-3:] == ["token", "sources", "done"]
+
+
+async def test_FR_GEN_06_no_selection_note_on_a_refusal() -> None:
+    rig = Rig(rank=ranked([], refuse=True))
+    fake = FakeNote("never shown")
+    rig.service._selection = fake  # type: ignore[attr-defined]
+    events = await rig.run()
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert fake.calls == []
+    assert "never shown" not in delivered_text(events)
+
+
+async def test_FR_GEN_06_no_text_is_added_when_the_note_is_none() -> None:
+    rig = Rig()
+    rig.service._selection = FakeNote(None)  # type: ignore[attr-defined]
+    assert delivered_text(await rig.run()) == "Brakes may fail [2]. See the recall [2]."

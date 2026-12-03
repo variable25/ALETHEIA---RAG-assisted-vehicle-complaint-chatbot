@@ -31,6 +31,7 @@ from aletheia_api.generation.answer import AnswerGenerator
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import CoverageCache
 from aletheia_api.generation.rewrite import FollowUpRewriter
+from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.translate import QuestionTranslator
 from aletheia_api.platform.admin_auth import AdminAuth
 from aletheia_api.platform.pipeline_config import load_pipeline_config
@@ -146,6 +147,7 @@ def build_resources(settings: Settings) -> Resources:
             rewriter=FollowUpRewriter(llm, prompts),
             conversations=conversations,
             spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
+            selection=SelectionNote(vehicle_catalog, chunks.count_selection),
         ),
         "admin_auth": AdminAuth(
             LoginAttemptRepository(pool.connection),

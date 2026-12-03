@@ -1241,3 +1241,25 @@ def test_FR_RET_03_vehicle_lines_give_the_full_vehicle_list_of_a_record(
     assert "Alpha 2020, 2021" in lines[rid]
     assert "Beta 2022" in lines[rid]
     assert repo.vehicle_lines([]) == {}
+
+
+def test_FR_GEN_06_count_selection_counts_distinct_records_of_a_kind_for_make_model_and_years(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    make = f"SEL{sfx}"
+    corpus.add_record(f"TEST-{sfx}-S1", make, "ALPHA", 2021, extra_vehicles=[(make, "ALPHA", 2022)])
+    corpus.add_record(f"TEST-{sfx}-S2", make, "BETA", 2021)
+    corpus.add_record(f"TEST-{sfx}-S3", make, "ALPHA", 2023)
+    corpus.add_record(f"TEST-{sfx}-S4", make, "ALPHA", 2021, kind="complaint")
+
+    assert repo.count_selection(make, None, 2021, 2021, "recall")[0] == 2  # S1 (once) and S2
+    assert repo.count_selection(make, None, 2021, 2021, None)[0] == 3  # plus the complaint
+    assert repo.count_selection(make, "ALPHA", 2021, 2022, "recall")[0] == 1
+    assert repo.count_selection(make, None, None, None, "complaint")[0] == 1
+    assert repo.count_selection(make, "ALPHA", None, None, "recall")[1:] == (
+        make.title(),
+        "Alpha",
+    )  # display names
+    assert repo.count_selection(make, None, None, None, "recall")[2] is None  # no model asked, no model name
+    assert repo.count_selection(f"NOPE{sfx}", None, None, None, None)[0] == 0

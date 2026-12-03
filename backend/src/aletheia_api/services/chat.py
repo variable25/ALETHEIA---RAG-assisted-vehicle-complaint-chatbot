@@ -53,6 +53,7 @@ from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.rewrite import Rewrite
 from aletheia_api.generation.router import Route, classify
+from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.translate import Translation
 from aletheia_api.generation.validation import (
@@ -186,6 +187,10 @@ def _add(flags: list[Flag], flag: Flag) -> None:
         flags.append(flag)
 
 
+# Between the answer and the selection note (FR-GEN-06).
+PARAGRAPH = "\n\n"
+
+
 def _no_coverage() -> CoverageInfo | None:
     return None
 
@@ -228,6 +233,7 @@ class ChatService:
         rewriter: Rewriter | None = None,
         conversations: ConversationStore | None = None,
         spend: SpendControl | None = None,
+        selection: SelectionNote | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -241,6 +247,7 @@ class ChatService:
         self._rewriter = rewriter
         self._conversations = conversations
         self._spend = spend
+        self._selection = selection
 
     async def ensure_conversation(self, conversation_id: uuid.UUID, session_id: str) -> bool:
         """True when the conversation may be used by this session (or nothing is stored at all)."""
@@ -529,6 +536,14 @@ class ChatService:
         cited_numbers = [n for n in find_markers(outcome.text) if n in by_n]
         cited = [by_n[n] for n in cited_numbers]
         others = [s for s in sources if s.n not in cited_numbers]
+        if self._selection is not None:
+            # FR-GEN-06: an answer that shows a selection of many matching records says so. A template
+            # sentence added after the validated text: no model, no citation.
+            note = await self._selection.note(
+                (question, q_en or ""), filters, language, [s.info.record_id for s in cited]
+            )
+            if note:
+                yield SseEvent("token", TokenEvent(text=f"{PARAGRAPH}{note}"))
         yield SseEvent(
             "sources",
             SourcesEvent(cited=[_card(s) for s in cited], also_retrieved=[_card(s, False) for s in others]),

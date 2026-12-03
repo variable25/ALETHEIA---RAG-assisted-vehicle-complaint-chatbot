@@ -96,6 +96,17 @@ def _identifiers(text: str) -> list[tuple[str, str]]:
     return found
 
 
+def _full_campaign_numbers(text: str, haystack: str) -> str:
+    """Expand "21V354" to "21V354000" when the sources have that campaign (nine characters in the data)."""
+
+    def expand(match: re.Match[str]) -> str:
+        year, kind, serial, part = match.groups()
+        full = f"{year}{kind.upper()}{serial}000"
+        return full if not part and full in haystack else match.group(0)
+
+    return _CAMPAIGN.sub(expand, text)
+
+
 def _haystack(source: PromptSource) -> str:
     return _normalise(f"{source.info.record_id} {source.info.source_id} {source.chunk.text}")
 
@@ -139,4 +150,5 @@ def check_sentence(sentence: str, sources: list[PromptSource], question: str = "
         echoed = [
             t for t in _marker_tokens(cleaned) if _normalise(t) in asked and _normalise(t) not in everything
         ]
+    cleaned = _full_campaign_numbers(cleaned, haystack)
     return SentenceCheck(cleaned, invalid, list(dict.fromkeys(unknown)), list(dict.fromkeys(echoed)))

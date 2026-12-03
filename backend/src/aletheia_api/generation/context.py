@@ -56,6 +56,7 @@ def render_source(source: PromptSource) -> str:
         "model": ", ".join(info.models),
         "year": ", ".join(str(y) for y in info.years),
         "component": ", ".join(info.components),
+        "date": info.date.isoformat() if info.date else "",  # when the record was reported, not a model year
     }
     head = " ".join(f'{k}="{_attr(v)}"' for k, v in attrs.items())
     return f"<source {head}>\n{defuse(source.chunk.text.strip())}\n</source>"

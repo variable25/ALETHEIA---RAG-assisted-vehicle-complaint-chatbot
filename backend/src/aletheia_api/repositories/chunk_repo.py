@@ -60,6 +60,14 @@ FROM record_vehicles WHERE record_id = ANY(%(ids)s::text[])
 GROUP BY record_id, make_display, model_display ORDER BY record_id, make_display, model_display"""
 )
 MAX_VEHICLES_PER_RECORD = 40
+# Distinct records of one kind for a vehicle selection, on the (make, model, model_year) index.
+_COUNT_SELECTION = sql.SQL(
+    """SELECT count(DISTINCT record_id), min(make_display), min(model_display) FROM record_vehicles
+WHERE (%(make)s::text IS NULL OR make = %(make)s::text)
+  AND (%(model)s::text IS NULL OR model = %(model)s::text)
+  AND model_year BETWEEN coalesce(%(year_from)s::int, 1950) AND coalesce(%(year_to)s::int, 2100)
+  AND (%(kind)s::text IS NULL OR record_id LIKE %(kind)s::text || ':%%')"""
+)
 
 _EXISTS_FILTERED = sql.SQL("WITH {allowed} SELECT EXISTS (SELECT 1 FROM allowed)")
 _EXISTS_ALL = sql.SQL("SELECT EXISTS (SELECT 1 FROM records)")
@@ -203,6 +211,23 @@ class ChunkRepository:
                 query = _COUNT_FILTERED.format(allowed=_ALLOWED_DEF)
                 row = conn.execute(query, _filter_params(filters)).fetchone()
         return int(row[0]) if row else 0
+
+    def count_selection(
+        self,
+        make: str | None,
+        model: str | None,
+        year_from: int | None,
+        year_to: int | None,
+        kind: str | None,
+    ) -> tuple[int, str | None, str | None]:
+        """(distinct records, display names of make and model) for a make / model / model-year selection.
+
+        ``kind`` is ``"recall"``, ``"complaint"`` or ``None`` for both. One count on the vehicle index.
+        """
+        params = {"make": make, "model": model, "year_from": year_from, "year_to": year_to, "kind": kind}
+        with translate_db_errors("count_selection"), self._connect() as conn:
+            row = conn.execute(_COUNT_SELECTION, params).fetchone()
+        return (int(row[0]), row[1] or None, (row[2] or None) if model else None) if row else (0, None, None)
 
     def vehicle_pairs(self) -> list[tuple[str, str]]:
         """Every distinct (make, model) in the database (about 1,300), for ``VehicleCatalog``."""
