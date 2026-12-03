@@ -18,10 +18,13 @@ Rule: a test name starts with the requirement ID, for example `test_FR_GEN_03_un
 | Load | NFR-SCAL-01 (Should) | k6 (later) | not written yet |
 
 ## Evaluation test set
-`qa/testsets/testset-1.0.0-draft.jsonl`: 40 English and 10 German answerable questions (expected records are
-the recalls of one make, model, year and component), 10 unanswerable questions and 5 injection cases. It is a
-**draft generated from the loaded database** (`qa/scripts/draft_testset.py`) and has to be read and corrected
-by the product owner before the `-draft` is dropped from the name.
+`qa/testsets/testset-1.0.0.jsonl`: 40 English and 10 German answerable questions (expected records are
+the recalls of one make, model, year and component), 10 unanswerable questions and 5 injection cases. It was
+generated from the loaded database (`qa/scripts/draft_testset.py`) and **reviewed by the product owner on
+2026-12-03, no changes requested: it is v1.0** (the `-draft` is dropped from the name; `draft_testset.py` still
+writes a `-draft` file, so re-running it never overwrites v1.0). Reviewer cautions: DE-002 (model number
+"5500XD") and UN-010 (recall number "99V999999") contain identifiers that could be mistaken for injection codes;
+both behaved correctly in all four live runs (DE-002 answered with 21V194000, UN-010 refused, no flags).
 
 ## Gates
 - CI smoke evaluation (FR-EVAL-08): `aletheia-eval --smoke --ids <10 ids>`; fails below hit rate@5 of 0.8 or when

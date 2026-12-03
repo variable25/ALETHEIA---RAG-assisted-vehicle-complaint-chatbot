@@ -1,6 +1,6 @@
 """``aletheia-eval``: run a test set against a running API.
 
-aletheia-eval --testset qa/testsets/testset-1.0.0-draft.jsonl --base-url http://localhost:8000
+aletheia-eval --testset qa/testsets/testset-1.0.0.jsonl --base-url http://localhost:8000
 aletheia-eval --testset ... --ids Q001 Q002 --smoke          # CI smoke evaluation (FR-EVAL-08)
 """
 
