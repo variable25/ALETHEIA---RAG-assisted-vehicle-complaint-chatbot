@@ -52,8 +52,10 @@ from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.rewrite import Rewrite
-from aletheia_api.generation.router import Route, classify
+from aletheia_api.generation.router import OFF_TOPIC, Route, classify
+from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.small_talk import small_talk_reply
+from aletheia_api.generation.topic import is_off_topic
 from aletheia_api.generation.translate import Translation
 from aletheia_api.generation.validation import (
     SentenceSplitter,
@@ -72,6 +74,7 @@ from aletheia_api.retrieval.models import (
     ScoredChunk,
 )
 from aletheia_api.retrieval.rerank import RankedContext
+from aletheia_api.retrieval.vehicle import VehicleCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +189,25 @@ def _add(flags: list[Flag], flag: Flag) -> None:
         flags.append(flag)
 
 
+# Between the answer and the selection note (FR-GEN-06).
+PARAGRAPH = "\n\n"
+
+
+# "No search was made" (off-topic message): the refusal needs a ranking result to report.
+_NO_SEARCH = RankedContext(
+    chunks=[],
+    refuse=True,
+    reason="no_candidates",
+    best_score=None,
+    score_kind="none",
+    threshold=None,
+    reranked=False,
+    rerank_fallback=False,
+    fallback_reason=None,
+    duration_ms=0,
+)
+
+
 def _no_coverage() -> CoverageInfo | None:
     return None
 
@@ -228,6 +250,8 @@ class ChatService:
         rewriter: Rewriter | None = None,
         conversations: ConversationStore | None = None,
         spend: SpendControl | None = None,
+        selection: SelectionNote | None = None,
+        vehicles: Callable[[], VehicleCatalog] | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -241,6 +265,8 @@ class ChatService:
         self._rewriter = rewriter
         self._conversations = conversations
         self._spend = spend
+        self._selection = selection
+        self._vehicles = vehicles
 
     async def ensure_conversation(self, conversation_id: uuid.UUID, session_id: str) -> bool:
         """True when the conversation may be used by this session (or nothing is stored at all)."""
@@ -280,10 +306,15 @@ class ChatService:
         if sanitised.removed:
             logger.warning("chat_instructions_removed", extra={"trace_id": trace_id})
         asked = sanitised.text
+        # An off-topic message ("are u interested in football?") is decided on the raw text, before any
+        # rewrite: the rewriter would turn it into a vehicle question from the history. No search, no model.
+        if route.kind == "question" and await self._is_off_topic(asked, bool(history)):
+            route = OFF_TOPIC
+            logger.info("chat_off_topic", extra={"trace_id": trace_id})
         standalone = asked
         rewritten: str | None = None
         early_error: SseEvent | None = None
-        if route.category is None:
+        if route.kind == "question":
             try:
                 # NFR-SEC-08: once the day's cap is reached, no question costs anything more.
                 if self._spend is not None and await asyncio.to_thread(self._spend.exhausted):
@@ -366,7 +397,7 @@ class ChatService:
         finally:
             # NFR-SEC-08: every question that reached the model adds its cost (translation, rewrite and
             # answer) to the day's total, whether it ended in an answer, a refusal, an error or a Stop.
-            if route.category is None and early_error is None and self._spend is not None:
+            if route.kind == "question" and early_error is None and self._spend is not None:
                 await asyncio.shield(asyncio.to_thread(self._spend.record, usage.cost_eur))
 
     # -- internals ------------------------------------------------------------------------------
@@ -382,6 +413,10 @@ class ChatService:
         usage: _Usage,
         trace_id: str,
     ) -> AsyncGenerator[SseEvent, None]:
+        if route.kind == "off_topic":
+            async for event in self._refusal(filters, language, _NO_SEARCH, [], []):
+                yield event
+            return
         if route.category is not None:
             logger.info("chat_small_talk", extra={"trace_id": trace_id, "category": route.category})
             yield SseEvent("token", TokenEvent(text=small_talk_reply(route.category, language)))
@@ -400,6 +435,15 @@ class ChatService:
             raise
         except Exception as exc:
             yield self._map_error(exc, trace_id)
+
+    async def _is_off_topic(self, text: str, has_history: bool) -> bool:
+        catalog: VehicleCatalog | None = None
+        if self._vehicles is not None:
+            try:
+                catalog = await asyncio.to_thread(self._vehicles)
+            except Exception:  # without the makes the word rules still work
+                logger.warning("vehicle_catalog_unavailable")
+        return is_off_topic(text, has_history, catalog)
 
     def _map_error(self, exc: Exception, trace_id: str) -> SseEvent:
         if isinstance(exc, SpendCapReachedError):
@@ -529,6 +573,14 @@ class ChatService:
         cited_numbers = [n for n in find_markers(outcome.text) if n in by_n]
         cited = [by_n[n] for n in cited_numbers]
         others = [s for s in sources if s.n not in cited_numbers]
+        if self._selection is not None:
+            # FR-GEN-06: an answer that shows a selection of many matching records says so. A template
+            # sentence added after the validated text: no model, no citation.
+            note = await self._selection.note(
+                (question, q_en or ""), filters, language, [s.info.record_id for s in cited]
+            )
+            if note:
+                yield SseEvent("token", TokenEvent(text=f"{PARAGRAPH}{note}"))
         yield SseEvent(
             "sources",
             SourcesEvent(cited=[_card(s) for s in cited], also_retrieved=[_card(s, False) for s in others]),

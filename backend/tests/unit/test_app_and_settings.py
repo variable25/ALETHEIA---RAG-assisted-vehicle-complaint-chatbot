@@ -86,6 +86,6 @@ def test_FR_ADM_04_default_active_config_names_a_config_file_that_exists(
 ) -> None:
     monkeypatch.delenv("ACTIVE_CONFIG", raising=False)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert settings.active_config == "hybrid-rerank.v5"
+    assert settings.active_config == "hybrid-rerank.v6"
     configs = Path(__file__).resolve().parents[3] / "model" / "configs"
     assert (configs / f"{settings.active_config}.yaml").is_file()

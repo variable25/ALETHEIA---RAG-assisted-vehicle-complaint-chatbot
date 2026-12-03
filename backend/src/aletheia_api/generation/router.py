@@ -91,12 +91,13 @@ _PRIORITY: tuple[SmallTalkCategory, ...] = ("help", "goodbye", "thanks", "greeti
 
 @dataclass(frozen=True, slots=True)
 class Route:
-    kind: Literal["small_talk", "question"]
+    kind: Literal["small_talk", "question", "off_topic"]
     category: SmallTalkCategory | None = None
     language: Language | None = None  # set only when the words show it ("hallo", "was kannst du")
 
 
 QUESTION = Route("question")
+OFF_TOPIC = Route("off_topic")  # set by the service (topic.is_off_topic), never by ``classify``
 
 
 def classify(message: str) -> Route:

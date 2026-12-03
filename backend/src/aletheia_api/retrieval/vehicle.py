@@ -33,6 +33,26 @@ def _normalise(text: str) -> str:
     return re.sub(r"[^A-Z0-9.]+", " ", text.upper()).strip()
 
 
+_COMPLAINT_INTENT = re.compile(r"complain|beschwerde", re.IGNORECASE)
+
+
+def asked_kind(*texts: str) -> str | None:
+    """ "recall" or "complaint" when the question asks for only one of them, else ``None`` (both)."""
+    recall = mentions_recall(*texts)
+    complaint = any(_COMPLAINT_INTENT.search(t) for t in texts)
+    if recall and not complaint:
+        return "recall"
+    if complaint and not recall:
+        return "complaint"
+    return None
+
+
+def find_year(*texts: str) -> int | None:
+    """The first 2019-2025 number in the texts (a model year the question asks about)."""
+    match = next((m for t in texts if (m := _YEAR.search(t))), None)
+    return int(match.group(1)) if match else None
+
+
 def mentions_recall(*texts: str) -> bool:
     """True when the question asks about recalls (so the extra search can be limited to recalls)."""
     return any(_RECALL_INTENT.search(t) for t in texts)
@@ -58,6 +78,15 @@ class VehicleCatalog:
 
     def __len__(self) -> int:
         return len(self._makes)
+
+    def find_make(self, *texts: str) -> str | None:
+        """The make named in the texts as whole words (the longest when several), or ``None``.
+
+        For questions like "all Mercedes-Benz recalls in 2021" that name no model.
+        """
+        padded = " " + " ".join(_normalise(t) for t in texts) + " "
+        found = [n for n in self._makes if f" {n} " in padded]
+        return self._makes[max(found, key=len)] if found else None
 
     def find(self, *texts: str) -> VehicleMention | None:
         """The vehicle named in the texts, or ``None``.

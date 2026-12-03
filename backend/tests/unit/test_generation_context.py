@@ -217,3 +217,15 @@ async def test_FR_GEN_05_closing_the_generator_closes_the_llm_stream() -> None:
     assert await anext(gen) == TextDelta("a")
     await gen.aclose()  # the user pressed Stop
     assert llm.closed is True
+
+
+def test_FR_GEN_01_a_source_carries_the_date_of_the_record_apart_from_the_model_year() -> None:
+    from dataclasses import replace
+    from datetime import date
+
+    from aletheia_api.generation.context import render_source
+
+    dated = replace(info(), date=date(2022, 9, 12), years=[2021])
+    block = render_source(number_sources([chunk(1)], {"recall:23V456000": dated})[0])
+    assert 'date="2022-09-12"' in block and 'year="2021"' in block
+    assert 'date=""' in render_source(number_sources([chunk(1)], {"recall:23V456000": info()})[0])

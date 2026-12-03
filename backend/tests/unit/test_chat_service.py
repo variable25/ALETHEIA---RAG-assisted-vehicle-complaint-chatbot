@@ -430,7 +430,7 @@ async def test_FR_GEN_05_unexpected_failure_is_an_internal_error_without_details
 
 async def test_FR_GEN_05_closing_the_stream_closes_the_generator_so_the_llm_call_is_cancelled() -> None:
     generator = FakeGenerator([TextDelta("a"), TextDelta("b"), finished("ab")])
-    events = Rig(generator=generator).service.stream(ChatRequest(question="q"), "t")
+    events = Rig(generator=generator).service.stream(ChatRequest(question="brake recalls"), "t")
     assert (await anext(events)).event == "meta"
     assert (await anext(events)).event == "token"
     await events.aclose()  # the browser closed the connection (Stop)
@@ -519,7 +519,7 @@ async def test_FR_RET_01_http_filters_matching_nothing_stream_meta_then_error(
     make_client: Callable[..., httpx.AsyncClient],
 ) -> None:
     async with make_client(Rig(retrieved=NoMatchingRecordsError("none"))) as client:
-        response = await client.post("/v1/chat", json={"question": "q"})
+        response = await client.post("/v1/chat", json={"question": "brake recalls"})
     assert response.status_code == 200
     assert [name for name, _ in parse_sse(response.text)] == ["meta", "error"]
 
@@ -540,7 +540,7 @@ async def test_FR_GEN_05_disconnect_mid_stream_stops_the_generator(
 
     generator = Slow([])
     service = Rig(generator=generator).service
-    events = service.stream(ChatRequest(question="q"), "t")
+    events = service.stream(ChatRequest(question="brake recalls"), "t")
     task = asyncio.create_task(_drain(events))
     await asyncio.sleep(0.05)
     task.cancel()  # what the server does when the client goes away
@@ -1532,3 +1532,72 @@ async def test_FR_RET_03_reranker_reads_the_original_question_when_the_translati
     rig.service._config = lambda: config  # type: ignore[attr-defined]
     await with_translator(rig, FakeTranslator(None)).run(question=GERMAN_QUESTION)
     assert rig.ranker.questions == [GERMAN_QUESTION]
+
+
+# --- note for an answer that shows only a selection of many records (FR-GEN-06) --------------------
+
+
+class FakeNote:
+    def __init__(self, text: str | None) -> None:
+        self.text = text
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def note(self, texts: Any, filters: Any, language: Any, cited: list[str]) -> str | None:
+        self.calls.append((texts, filters, language, cited))
+        return self.text
+
+
+async def test_FR_GEN_06_the_selection_note_is_part_of_the_answer_text_and_has_no_citation() -> None:
+    rig = Rig()
+    fake = FakeNote("Showing 1 of 93 matching recalls for Mercedes-Benz model year 2021. Narrow down.")
+    rig.service._selection = fake  # type: ignore[attr-defined]
+    events = await rig.run()
+    text = delivered_text(events)
+    assert text.endswith(
+        "\n\nShowing 1 of 93 matching recalls for Mercedes-Benz model year 2021. Narrow down."
+    )
+    assert "[" not in text.rsplit("\n\n", 1)[1]  # the template sentence carries no citation
+    assert fake.calls[0][3] == ["recall:R2"]  # the cited records
+    assert data(events, "done")["answer_type"] == "answer"
+    assert [e.event for e in events][-3:] == ["token", "sources", "done"]
+
+
+async def test_FR_GEN_06_no_selection_note_on_a_refusal() -> None:
+    rig = Rig(rank=ranked([], refuse=True))
+    fake = FakeNote("never shown")
+    rig.service._selection = fake  # type: ignore[attr-defined]
+    events = await rig.run()
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert fake.calls == []
+    assert "never shown" not in delivered_text(events)
+
+
+async def test_FR_GEN_06_no_text_is_added_when_the_note_is_none() -> None:
+    rig = Rig()
+    rig.service._selection = FakeNote(None)  # type: ignore[attr-defined]
+    assert delivered_text(await rig.run()) == "Brakes may fail [2]. See the recall [2]."
+
+
+@pytest.mark.parametrize("question", ["are u interested in football?", "Magst du Fußball?"])
+async def test_FR_GEN_04_off_topic_message_in_a_vehicle_conversation_is_refused_without_rewrite_or_search(
+    question: str,
+) -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    rewriter = FakeRewriter(Rewrite("Tesla Model 3 seat belt recalls", 1, 1, Decimal(0)))
+    rig = conversational(conversations, rewriter)
+    events = await run_in(rig, conversation_id=str(EXISTING), question=question)
+
+    assert rewriter.calls == []
+    assert rig.retriever.calls == [] and rig.ranker.questions == [] and rig.generator.calls == []
+    done = data(events, "done")
+    assert done["answer_type"] == "refusal"
+    assert data(events, "sources")["cited"] == [] and done["citations"] == []
+    assert data(events, "meta")["rewritten_question"] is None
+
+
+async def test_FR_RET_05_a_real_follow_up_is_still_rewritten_next_to_the_off_topic_check() -> None:
+    conversations = FakeConversations([TESLA_TURN])
+    rewriter = FakeRewriter(Rewrite("Tesla Model 3 seat belt recalls for model year 2022", 1, 1, Decimal(0)))
+    rig = conversational(conversations, rewriter)
+    await run_in(rig, conversation_id=str(EXISTING), question="what about brakes")
+    assert len(rewriter.calls) == 1

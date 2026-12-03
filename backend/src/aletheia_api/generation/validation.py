@@ -71,16 +71,29 @@ class SentenceSplitter:
         return [rest] if rest.strip() else []
 
 
+# A sentence that only says something is absent ("No complaints ... were found in the provided data").
+# It would carry citations of records that say nothing of the kind, so it is not delivered (FR-GEN-02).
+_NEGATIVE = re.compile(
+    r"\b(?:no|not|none|nothing|neither)\b[^.!?]{0,80}\b(?:found|identified|available|reported|present|"
+    r"mention\w*|contain\w*|cover\w*|included?)\b"
+    r"|\b(?:keine?[rsn]?|nichts|nicht)\b[^.!?]{0,80}\b(?:gefunden|vorhanden|verfügbar|enthalten|"
+    r"erwähnt|gemeldet|abgedeckt)\b"
+    r"|\bwere\s+found\b|\bwurden\s+keine\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class SentenceCheck:
     text: str  # the sentence without invalid citation markers
     invalid_numbers: list[int]
     unknown_identifiers: list[str]
     echoed_tokens: list[str] = field(default_factory=list)
+    negative: bool = False  # "No complaints ... were found": a statement about absence cites no record
 
     @property
     def deliverable(self) -> bool:
-        return not self.unknown_identifiers and not self.echoed_tokens
+        return not self.unknown_identifiers and not self.echoed_tokens and not self.negative
 
 
 def _normalise(value: str) -> str:
@@ -94,6 +107,17 @@ def _identifiers(text: str) -> list[tuple[str, str]]:
         found.append((f"{year}{kind.upper()}{serial}{part or '000'}", f"{year}{kind}{serial}{part}"))
     found.extend((m.group(0), m.group(0)) for m in _ODI.finditer(text))
     return found
+
+
+def _full_campaign_numbers(text: str, haystack: str) -> str:
+    """Expand "21V354" to "21V354000" when the sources have that campaign (nine characters in the data)."""
+
+    def expand(match: re.Match[str]) -> str:
+        year, kind, serial, part = match.groups()
+        full = f"{year}{kind.upper()}{serial}000"
+        return full if not part and full in haystack else match.group(0)
+
+    return _CAMPAIGN.sub(expand, text)
 
 
 def _haystack(source: PromptSource) -> str:
@@ -139,4 +163,11 @@ def check_sentence(sentence: str, sources: list[PromptSource], question: str = "
         echoed = [
             t for t in _marker_tokens(cleaned) if _normalise(t) in asked and _normalise(t) not in everything
         ]
-    return SentenceCheck(cleaned, invalid, list(dict.fromkeys(unknown)), list(dict.fromkeys(echoed)))
+    cleaned = _full_campaign_numbers(cleaned, haystack)
+    return SentenceCheck(
+        cleaned,
+        invalid,
+        list(dict.fromkeys(unknown)),
+        list(dict.fromkeys(echoed)),
+        negative=bool(_NEGATIVE.search(cleaned)),
+    )
