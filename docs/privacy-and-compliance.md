@@ -35,7 +35,7 @@ Never send real user traffic on a key that is opted in.
 
 Langfuse Cloud, EU region (Ireland). **Answer to Q-09: no, not on the free plan.** The Hobby plan only limits how far back data can be *viewed* (30 days); it does not delete it. Configurable retention needs the Pro plan, which is over the budget (D-06).
 
-**Open, a decision for the product owner.** Options:
+**Decided (D-38, 2026-12-03): option a, metadata only.** The options were:
 - **a. Metadata only (recommended):** traces keep timings, token counts, cost, config and record IDs, but not the question or answer text. This meets NFR-PRIV-02 at no cost; debugging uses the 30-day conversation store instead.
 - b. Self-host Langfuse in the Compose stack, with a retention job.
 - c. Pay for Langfuse Pro.
