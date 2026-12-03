@@ -8,6 +8,12 @@
   dropped with one warning per drop burst (NFR-AVL-02).
 * Only the public ingestion API is used (no SDK dependency). The keys go in the ``Authorization`` header
   only and are never logged.
+* **Metadata only (D-38).** The free Langfuse plan cannot enforce 30-day retention, so no question, answer,
+  prompt, translation or source text may leave. Spans are sent with *no* ``input`` or ``output`` field,
+  scores carry no comment, and span attributes pass an allowlist (``ALLOWED_ATTRIBUTES``): timings, token
+  counts, cost, model, config and prompt versions, record IDs, flags, status. An attribute that is not on
+  the list is dropped (its name is logged once, never its value), and a text value is cut to
+  ``MAX_TEXT`` characters, so a new call site cannot leak text by accident.
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from types import TracebackType
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -33,6 +39,31 @@ BATCH_SIZE = 50
 FLUSH_INTERVAL_S = 2.0
 SEND_TIMEOUT_S = 5.0
 INGESTION_PATH = "/api/public/ingestion"
+MAX_TEXT = 80  # longest text value of an allowed attribute (model ids, versions, record IDs, flags)
+
+# D-38: the only span attributes that reach Langfuse. All are numbers, flags or short identifiers.
+ALLOWED_ATTRIBUTES = frozenset(
+    {
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "cost_eur",
+        "latency_ms",
+        "first_token_ms",
+        "status",
+        "error",  # an exception class name, never a message
+        "attempts",
+        "count",
+        "cancelled",
+        "config",
+        "prompt_versions",
+        "record_ids",
+        "flags",
+        "request_id",
+        "answer_type",
+        "language",
+    }
+)
 
 
 def _iso(moment: datetime.datetime) -> str:
@@ -49,6 +80,34 @@ def _plain(value: object) -> Any:
         except (TypeError, ValueError):
             pass
     return str(value)
+
+
+def _metadata_only(attributes: dict[str, object]) -> dict[str, Any]:
+    """The attributes that may be sent: allowed keys, scalar or list/dict-of-short-values, texts cut short."""
+    kept: dict[str, Any] = {}
+    for key, value in attributes.items():
+        if key not in ALLOWED_ATTRIBUTES:
+            if key not in _warned:
+                _warned.add(key)
+                logger.warning("langfuse_attribute_not_sent", extra={"attribute": key})
+            continue
+        kept[key] = _short(value)
+    return kept
+
+
+_warned: set[str] = set()
+
+
+def _short(value: object) -> Any:
+    if isinstance(value, str):
+        return value[:MAX_TEXT]
+    if isinstance(value, list | tuple):
+        items = list(cast("list[object]", value))[:50]
+        return [_short(v) for v in items]
+    if isinstance(value, dict):
+        pairs = cast("dict[object, object]", value)
+        return {str(k)[:MAX_TEXT]: _short(v) for k, v in list(pairs.items())[:50]}
+    return _plain(value)
 
 
 class LangfuseSpan:
@@ -140,7 +199,8 @@ class LangfuseTracer:
         self, name: str, trace_id: str, start: datetime.datetime, attributes: dict[str, object]
     ) -> None:
         self._ensure_trace(trace_id)
-        attrs = {k: _plain(v) for k, v in attributes.items()}
+        attrs = _metadata_only(attributes)
+        # No "input" or "output" key on purpose (D-38).
         body: dict[str, Any] = {
             "id": uuid.uuid4().hex,
             "traceId": trace_id,

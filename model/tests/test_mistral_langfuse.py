@@ -11,7 +11,10 @@ from typing import Any
 import httpx
 import pytest
 from aletheia_model import (
+    Chunk,
+    Completion,
     LangfuseTracer,
+    LLMClient,
     LLMInvalidOutputError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -388,3 +391,73 @@ def test_FR_OBS_01_without_a_trace_id_spans_still_have_a_name() -> None:
         pass
     t.flush()
     assert next(e for e in server.events if e["type"] == "span-create")["body"]["traceId"] == "no-trace"
+
+
+# --- D-38: Langfuse gets metadata only, never text ------------------------------------------------
+
+QUESTION = "Which recall covers the Tesla Model Y 2022 windshield wipers?"
+ANSWER = "Recall 22V702000 covers the visibility problem of the Tesla Model Y [1]."
+TRANSLATION = "Welcher Rueckruf betrifft den Tesla Model Y 2022?"
+SOURCE_TEXT = "NARRATIVE: THE CONTACT OWNS A 2022 TESLA MODEL Y AND THE CAMERA WAS BLURRED"
+SECRETS = (QUESTION, ANSWER, TRANSLATION, SOURCE_TEXT, "system prompt text")
+
+
+class _Chat:
+    model_id = "fake-chat"
+
+    def stream(self, messages: list[Message], max_tokens: int, temperature: float) -> Any:
+        yield Chunk(text=ANSWER[:20])
+        yield Chunk(text=ANSWER[20:])
+        yield Chunk(text="", usage=Usage(input_tokens=90, output_tokens=25), done=True)
+
+    def complete(self, messages: list[Message], schema: type[BaseModel] | None = None) -> Completion:
+        return Completion(
+            text=TRANSLATION, usage=Usage(input_tokens=40, output_tokens=12), model_id="fake-chat"
+        )
+
+
+async def test_D_38_a_full_chat_call_sends_no_question_answer_prompt_translation_or_source_text() -> None:
+    server = Langfuse()
+    t = tracer(server)
+    llm = LLMClient(chat=_Chat(), tracer=t)  # type: ignore[arg-type]
+    messages = [
+        Message(role="system", content="system prompt text"),
+        Message(role="user", content=f"{SOURCE_TEXT}\n\n{QUESTION}"),
+    ]
+    async for _ in llm.stream(messages, 200, 0.2):
+        pass
+    await llm.acomplete([Message(role="user", content=QUESTION)])
+    t.score("trace-1", "user_feedback", 1.0)
+    assert t.flush() is True
+
+    payload = json.dumps(server.batches, ensure_ascii=False)
+    for text in SECRETS:
+        assert text not in payload
+    generations = [e["body"] for e in server.events if e["type"] == "generation-create"]
+    assert len(generations) == 2
+    assert generations[0]["usage"] == {"input": 90, "output": 25, "unit": "TOKENS"}
+    for event in server.events:  # no input / output / comment field anywhere
+        assert not {"input", "output", "comment", "inputText", "outputText"} & set(event["body"])
+
+
+def test_D_38_text_in_span_attributes_is_dropped_and_allowed_values_are_cut_short() -> None:
+    server = Langfuse()
+    t = tracer(server)
+    with t.span("llm.stream") as span:
+        span.set_attribute("input", QUESTION)
+        span.set_attribute("output", ANSWER)
+        span.set_attribute("prompt", "system prompt text")
+        span.set_attribute("question", QUESTION)
+        span.set_attribute("source_text", SOURCE_TEXT)
+        span.set_attribute("translation", TRANSLATION)
+        span.set_attribute("model", "x" * 500)  # an allowed key still cannot carry long text
+        span.set_attribute("record_ids", ["recall:22V702000", "complaint:11509980"])
+        span.set_attribute("flags", ["sentence_removed"])
+        span.set_attribute("input_tokens", 7)
+    t.flush()
+    metadata = next(e for e in server.events if e["type"] == "generation-create")["body"]["metadata"]
+    assert set(metadata) == {"model", "record_ids", "flags", "input_tokens"}
+    assert len(metadata["model"]) <= 80
+    assert metadata["record_ids"] == ["recall:22V702000", "complaint:11509980"]
+    payload = json.dumps(server.events, ensure_ascii=False)
+    assert all(text not in payload for text in SECRETS)
