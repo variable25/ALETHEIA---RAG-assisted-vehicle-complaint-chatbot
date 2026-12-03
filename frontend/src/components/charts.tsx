@@ -17,6 +17,7 @@ export function Donut({ data, centre, caption, size = 140 }: { data: Slice[]; ce
   return (
     <div className="flex items-center gap-4">
       <div className="relative shrink-0" style={{ width: size, height: size }} role="img" aria-label={`${caption}: ${data.map((d) => `${d.label} ${d.value}`).join(", ")}`}>
+        <div aria-hidden="true">
         <PieChart width={size} height={size}>
           <Pie data={shown} dataKey="value" innerRadius="66%" outerRadius="100%" paddingAngle={total > 0 ? 2 : 0} stroke="none" isAnimationActive={false}>
             {shown.map((_, i) => (
@@ -24,6 +25,7 @@ export function Donut({ data, centre, caption, size = 140 }: { data: Slice[]; ce
             ))}
           </Pie>
         </PieChart>
+        </div>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
           <span className="font-serif text-[24px] leading-7">{centre}</span>
           <span className="text-[10px] text-muted">{caption}</span>
@@ -68,18 +70,20 @@ export function Sparkline({ values, width = 120, height = 30, label }: { values:
   const data = values.map((v, i) => ({ i, v }));
   return (
     <div role="img" aria-label={label}>
+      <div aria-hidden="true">
       <LineChart width={width} height={height} data={data}>
         <Line type="monotone" dataKey="v" stroke="#8D5B4C" strokeWidth={2} dot={false} isAnimationActive={false} />
       </LineChart>
+      </div>
     </div>
   );
 }
 
 /** Trend line: dashed gridlines, 2.5 px lines, 3.5 px dots with surface fill (design-spec 3.5). */
-export function Trend({ data, xKey, lines, height = 200 }: { data: Record<string, number | string>[]; xKey: string; lines: { key: string; label: string }[]; height?: number }) {
+export function Trend({ data, xKey, lines, label, height = 200 }: { data: Record<string, number | string>[]; xKey: string; lines: { key: string; label: string }[]; label: string; height?: number }) {
   return (
-    <div style={{ width: "100%", height }}>
-      <ResponsiveContainer>
+    <div style={{ width: "100%", height }} role="img" aria-label={label}>
+      <ResponsiveContainer aria-hidden="true">
         <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
           <CartesianGrid stroke="#E2DAD2" strokeDasharray="4 4" vertical={false} />
           <XAxis dataKey={xKey} tick={{ fontSize: 11, fill: "#72625A" }} axisLine={false} tickLine={false} />

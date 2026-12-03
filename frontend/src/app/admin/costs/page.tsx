@@ -49,7 +49,7 @@ export default function CostsPage() {
           {data.days.length > 0 && (
             <Card>
               <h2 className="mb-2 text-[14px] font-semibold">{t("costs.daily")}</h2>
-              <Trend xKey="date" data={data.days.map((d) => ({ date: formatDate(d.day, language), cost: d.cost_eur }))} lines={[{ key: "cost", label: "€" }]} />
+              <Trend label={t("costs.daily")} xKey="date" data={data.days.map((d) => ({ date: formatDate(d.day, language), cost: d.cost_eur }))} lines={[{ key: "cost", label: "€" }]} />
             </Card>
           )}
         </>
