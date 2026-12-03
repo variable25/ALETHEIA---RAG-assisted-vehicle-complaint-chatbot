@@ -156,3 +156,38 @@ def test_FR_GEN_03_ordinary_numbers_are_not_treated_as_identifiers(text: str) ->
 def test_FR_GEN_03_several_unknown_identifiers_are_listed_once_each() -> None:
     check = check_sentence("99V999000 and 99V999000 and 98V888000 [1].", SOURCES)
     assert check.unknown_identifiers == ["99V999000", "98V888000"]
+
+
+# --- release eval QA-14: DE-010 and DE-001 ------------------------------------------------------
+# Both answers name a recall number that is not in the cited complaint's *excerpt* but is in the
+# complaint's narrative ("... NHTSA CAMPAIGN NUMBER: 22V702000 ..."). The text the model saw contains
+# it, so the sentence is faithful and must stay; the same number with a source that does not have it
+# in its text must go.
+
+_NARRATIVE = (
+    "Tesla Model Y 2022: Visibility. " + "x " * 200 + "THE CONTACT RECEIVED NOTIFICATION OF "
+    "NHTSA CAMPAIGN NUMBER: 22V702000 (VISIBILITY) HOWEVER, THE PART TO DO THE RECALL WAS NOT AVAILABLE."
+)
+_DE_010 = "Der Rückruf 22V702000 betrifft beim Tesla Model Y 2022 den Bereich Sicht [1][3]."
+
+
+def test_NFR_QUAL_05_identifier_in_the_narrative_of_the_cited_complaints_is_known() -> None:
+    sources = [
+        source(1, "11509980", _NARRATIVE, "complaint"),
+        source(2, "22V050000", "Recall 22V050000: Visibility."),
+        source(3, "11495112", _NARRATIVE, "complaint"),
+    ]
+    result = check_sentence(_DE_010, sources)
+    assert result.unknown_identifiers == []
+    assert result.deliverable
+
+
+def test_NFR_QUAL_05_identifier_that_is_in_no_cited_source_is_removed_in_german_too() -> None:
+    sources = [
+        source(1, "11509980", "Tesla Model Y 2022: Visibility. The windshield wipers failed.", "complaint"),
+        source(2, "22V702000", "Recall 22V702000: Visibility."),
+        source(3, "11495112", "Tesla Model Y 2022: Visibility. The camera was blurred.", "complaint"),
+    ]
+    result = check_sentence(_DE_010, sources)
+    assert result.unknown_identifiers == ["22V702000"]
+    assert not result.deliverable
