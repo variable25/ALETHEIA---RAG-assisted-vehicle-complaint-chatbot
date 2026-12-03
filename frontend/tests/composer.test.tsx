@@ -67,4 +67,12 @@ describe("FR-UI-02 composer", () => {
     expect(screen.getByText("3")).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Search make/)).toBeInTheDocument();
   });
+  it("NFR_USE_02 the outer composer box shows the focus ring, not the inner textarea", () => {
+    const { box } = setup();
+    expect(box.className).toContain("focus-visible:outline-none");
+    const outer = screen.getByTestId("composer-box");
+    expect(outer.className).toContain("focus-within:outline");
+    expect(outer.className).toContain("focus-within:outline-terracotta");
+    expect(outer.contains(box)).toBe(true);
+  });
 });

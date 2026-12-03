@@ -131,14 +131,17 @@ export function Composer({
 
   return (
     <div className={`relative mx-auto w-full ${wide ? "max-w-[820px]" : "max-w-[660px]"}`}>
-      <div className="rounded-composer border border-line bg-surface px-[18px] py-4 shadow-soft">
+      <div
+        data-testid="composer-box"
+        className="rounded-composer border border-line bg-surface px-[18px] py-4 shadow-soft focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-terracotta"
+      >
         <textarea
           ref={area}
           rows={1}
           value={text}
           aria-label={t("chat.placeholder")}
           placeholder={t("chat.placeholder")}
-          className="block w-full resize-none bg-transparent text-[15px] leading-[23px] outline-none placeholder:text-muted"
+          className="block w-full resize-none bg-transparent text-[15px] leading-[23px] placeholder:text-muted focus-visible:outline-none"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
