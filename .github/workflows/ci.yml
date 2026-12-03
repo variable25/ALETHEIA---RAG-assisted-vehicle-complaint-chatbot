@@ -96,9 +96,9 @@ jobs:
           if [ ! -f qa/e2e/test_axe_static.py ]; then echo "No static axe test yet"; exit 0; fi
           (cd frontend && pnpm start > /tmp/next.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf http://localhost:3000 >/dev/null && break; sleep 2; done
-          uv run --package aletheia-qa --with playwright==1.49.1 python -m playwright install --with-deps chromium
+          uv run --with playwright==1.49.1 python -m playwright install --with-deps chromium
           E2E_URL=http://localhost:3000 AXE_PATH=frontend/node_modules/axe-core/axe.min.js \
-            uv run --package aletheia-qa --with playwright==1.49.1 python -m pytest qa/e2e/test_axe_static.py -p no:cacheprovider -o addopts=""
+            uv run --with playwright==1.49.1 python -m pytest qa/e2e/test_axe_static.py -p no:cacheprovider -o addopts=""
 
   secrets:
     name: secret scan (NFR-SEC-01)
