@@ -87,6 +87,9 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      - name: Install Python workspace (for the axe test)
+        working-directory: .
+        run: uv sync --all-packages --frozen
       - name: Accessibility, pages that need no API (QA-12, NFR-USE-02)
         working-directory: .
         run: |
