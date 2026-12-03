@@ -17,6 +17,10 @@ import pytest
 
 E2E_URL = os.environ.get("E2E_URL")
 AXE_PATH = os.environ.get("AXE_PATH")
+# A throwaway admin for the test API instance (QA .env, never the real admin; see qa/TEST_PLAN.md).
+ADMIN_USER = os.environ.get("E2E_ADMIN_USERNAME", "admin")
+ADMIN_PASSWORD = os.environ.get("E2E_ADMIN_PASSWORD")
+needs_admin = pytest.mark.skipif(not ADMIN_PASSWORD, reason="set E2E_ADMIN_PASSWORD (throwaway API admin)")
 
 pytestmark = [
     pytest.mark.integration,
@@ -135,3 +139,123 @@ def test_NFR_USE_02_axe_finds_no_violations_on_a_refusal(page: object) -> None:
     _ask(page, OUT_OF_SCOPE_Q)
     page.get_by_text("No supporting sources found").first.wait_for()  # type: ignore[attr-defined]
     assert _axe_violations(page) == []
+
+
+def _sign_in(page: object) -> None:
+    page.goto(f"{E2E_URL}/login")  # type: ignore[attr-defined]
+    page.get_by_label("Username").fill(ADMIN_USER)  # type: ignore[attr-defined]
+    page.get_by_label("Password").fill(ADMIN_PASSWORD or "")  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Sign in").click()  # type: ignore[attr-defined]
+    page.wait_for_url("**/admin")  # type: ignore[attr-defined]
+
+
+def test_FR_UI_filters_a_make_chosen_in_the_filter_menu_is_sent_with_the_question_and_can_be_cleared(
+    page: object,
+) -> None:
+    page.goto(f"{E2E_URL}/chat")  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Filter", exact=True).click()  # type: ignore[attr-defined]
+    page.get_by_label("Make", exact=True).fill("ford")  # type: ignore[attr-defined]
+    page.get_by_role("option", name="FORD").first.click()  # type: ignore[attr-defined]
+    page.keyboard.press("Escape")  # type: ignore[attr-defined]
+    page.get_by_text("FORD", exact=False).first.wait_for()  # type: ignore[attr-defined]
+    box = page.locator("textarea")  # type: ignore[attr-defined]
+    box.fill(ANSWER_Q)
+    with page.expect_request("**/v1/chat") as request_info:  # type: ignore[attr-defined]
+        box.press("Enter")
+    sent = request_info.value.post_data_json
+    assert sent["filters"]["make"].upper() == "FORD"
+    page.get_by_text("Sources · 1").wait_for()  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Clear filters: FORD").first.click()  # type: ignore[attr-defined]
+    assert page.get_by_role("button", name="Clear filters: FORD").count() == 0  # type: ignore[attr-defined]
+
+
+def test_FR_FB_a_thumbs_up_is_accepted(page: object) -> None:
+    _ask(page, ANSWER_Q)
+    page.get_by_text("Sources · 1").wait_for()  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Helpful", exact=True).click()  # type: ignore[attr-defined]
+    page.get_by_text("Thanks for the feedback").wait_for()  # type: ignore[attr-defined]
+
+
+def test_FR_FB_a_thumbs_down_asks_for_reasons_and_is_accepted(page: object) -> None:
+    _ask(page, ANSWER_Q)
+    page.get_by_text("Sources · 1").wait_for()  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Not helpful", exact=True).click()  # type: ignore[attr-defined]
+    page.get_by_text("What was wrong?").wait_for()  # type: ignore[attr-defined]
+    page.get_by_text("Missing information").click()  # type: ignore[attr-defined]
+    # the reasons form comes before the composer in the page; the composer's own Send is disabled when empty
+    page.get_by_role("button", name="Send", exact=True).first.click()  # type: ignore[attr-defined]
+    page.get_by_text("Thanks for the feedback").wait_for()  # type: ignore[attr-defined]
+
+
+def test_FR_UI_record_view_shows_a_recall_with_defect_and_remedy_and_a_missing_record_says_so(
+    page: object,
+) -> None:
+    page.goto(f"{E2E_URL}/records/recall%3A21V805000")  # type: ignore[attr-defined]
+    page.get_by_text("DEFECT SUMMARY").wait_for()  # type: ignore[attr-defined]
+    text = page.locator("body").inner_text()  # type: ignore[attr-defined]
+    assert "21V805000" in text and "REMEDY" in text
+    page.goto(f"{E2E_URL}/records/recall%3A00V000000")  # type: ignore[attr-defined]
+    page.get_by_text("This record could not be found.").wait_for()  # type: ignore[attr-defined]
+
+
+def test_FR_UI_a_source_card_in_the_panel_opens_the_record_view(page: object) -> None:
+    _ask(page, ANSWER_Q)
+    page.get_by_text("Sources · 1").wait_for()  # type: ignore[attr-defined]
+    page.locator("[data-source-n='1']").first.click()  # type: ignore[attr-defined]
+    page.get_by_text("DEFECT SUMMARY").wait_for()  # type: ignore[attr-defined]
+
+
+def test_NFR_PRIV_history_a_conversation_can_be_deleted_from_the_list(page: object) -> None:
+    _ask(page, "Hello!")
+    page.get_by_text("Instant reply").wait_for()  # type: ignore[attr-defined]
+    assert page.get_by_text("No conversations yet").count() == 0  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Delete conversation").first.click(force=True)  # type: ignore[attr-defined]
+    page.get_by_text("No conversations yet").wait_for()  # type: ignore[attr-defined]
+
+
+@needs_admin
+def test_FR_ADM_01_a_wrong_password_is_refused_and_the_right_one_opens_the_admin_area(page: object) -> None:
+    page.goto(f"{E2E_URL}/login")  # type: ignore[attr-defined]
+    page.get_by_label("Username").fill(ADMIN_USER)  # type: ignore[attr-defined]
+    page.get_by_label("Password").fill("not-the-password")  # type: ignore[attr-defined]
+    page.get_by_role("button", name="Sign in").click()  # type: ignore[attr-defined]
+    page.get_by_text("Username or password is not correct.").wait_for()  # type: ignore[attr-defined]
+    _sign_in(page)
+    page.get_by_role("heading", name="Ingestion").first.wait_for()  # type: ignore[attr-defined]
+
+
+@needs_admin
+@pytest.mark.parametrize(
+    ("path", "heading"),
+    [
+        pytest.param(
+            "/admin",
+            "Ingestion",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="serious svg-img-alt: recharts pie sectors (role=img) on the ingestion page "
+                "have no accessible name (frontend charts component); remove this mark when fixed",
+            ),
+        ),
+        ("/admin/configs", "Configs"),
+        ("/admin/eval", "Evaluation"),
+        ("/admin/feedback", "Feedback"),
+        ("/admin/costs", "Cost"),
+    ],
+)
+def test_FR_ADM_admin_pages_render_for_a_signed_in_admin_and_have_no_serious_axe_findings(
+    page: object, path: str, heading: str
+) -> None:
+    _sign_in(page)
+    page.goto(f"{E2E_URL}{path}")  # type: ignore[attr-defined]
+    page.get_by_role("heading", name=heading).first.wait_for()  # type: ignore[attr-defined]
+    page.wait_for_load_state("networkidle")  # type: ignore[attr-defined]
+    assert _axe_violations(page) == []
+
+
+@needs_admin
+def test_FR_ADM_01_signing_out_returns_to_the_login_page(page: object) -> None:
+    _sign_in(page)
+    page.get_by_role("button", name="Sign out").click()  # type: ignore[attr-defined]
+    page.goto(f"{E2E_URL}/admin")  # type: ignore[attr-defined]
+    page.wait_for_url("**/login")  # type: ignore[attr-defined]
