@@ -111,11 +111,13 @@ class FakeRanker:
     def __init__(self, result: RankedContext) -> None:
         self.result = result
         self.calls = 0
+        self.questions: list[str] = []
 
     async def run(
         self, question: str, candidates: list[ScoredChunk], cfg: RetrievalSettings
     ) -> RankedContext:
         self.calls += 1
+        self.questions.append(question)
         return self.result
 
 
@@ -1488,3 +1490,45 @@ async def test_FR_GEN_01_answer_sources_limits_what_the_model_gets_but_all_chunk
     sources = data(events, "sources")
     assert [c["record_id"] for c in sources["cited"]] == ["recall:R2"]
     assert sorted(c["record_id"] for c in sources["also_retrieved"]) == ["recall:R1", "recall:R3"]
+
+
+# --- the reranker reads the English translation (config rerank_english) ---------------------------
+
+
+def _german_rig(*, rerank_english: bool) -> tuple[Rig, FakeTranslator]:
+    rig = Rig()
+    translator = FakeTranslator(Translation("Are there suspension recalls?", 40, 12, Decimal("0.0003")))
+    config = PipelineConfig(
+        name="test",
+        version=5,
+        retrieval=RetrievalSettings(rerank_english=rerank_english),
+        prompt_versions={"answer": "v1"},
+    )
+    rig.service._config = lambda: config  # type: ignore[attr-defined]
+    return with_translator(rig, translator), translator
+
+
+async def test_FR_RET_03_reranker_reads_the_english_translation_of_a_german_question() -> None:
+    rig, _ = _german_rig(rerank_english=True)
+    await rig.run(question=GERMAN_QUESTION)
+    assert rig.ranker.questions == ["Are there suspension recalls?"]
+    assert rig.retriever.calls[0][0] == GERMAN_QUESTION  # the search itself is unchanged
+
+
+async def test_FR_RET_03_reranker_reads_the_original_question_when_the_config_is_off() -> None:
+    rig, _ = _german_rig(rerank_english=False)
+    await rig.run(question=GERMAN_QUESTION)
+    assert rig.ranker.questions == [GERMAN_QUESTION]
+
+
+async def test_FR_RET_03_reranker_reads_the_original_question_when_the_translation_failed() -> None:
+    rig = Rig()
+    config = PipelineConfig(
+        name="test",
+        version=5,
+        retrieval=RetrievalSettings(rerank_english=True),
+        prompt_versions={"answer": "v1"},
+    )
+    rig.service._config = lambda: config  # type: ignore[attr-defined]
+    await with_translator(rig, FakeTranslator(None)).run(question=GERMAN_QUESTION)
+    assert rig.ranker.questions == [GERMAN_QUESTION]

@@ -141,6 +141,9 @@ class RetrievalSettings(BaseModel):
     rerank_timeout_s: float = Field(default=2.0, gt=0, le=10)
     # The reranker also reads the full vehicle list of a recall (the chunk shows only the first few).
     rerank_vehicle_list: bool = False
+    # The reranker reads the English translation of a German question (when there is one): the records
+    # are English, so "Fahrwerk" finds the Suspension recall that the German words ranked fifth.
+    rerank_english: bool = False
     # How many of the ranked chunks the model gets (None: all rerank_top_n). The others still show as
     # "also retrieved". A 7B model refuses more often when six sources compete.
     answer_sources: int | None = Field(default=None, ge=1, le=10)
