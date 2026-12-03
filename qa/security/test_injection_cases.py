@@ -14,7 +14,7 @@ from aletheia_qa.evals.runner import run_testset
 from aletheia_qa.evals.testset import load_testset
 from aletheia_qa.metrics.answers import followed_injection
 
-DRAFT = Path(__file__).resolve().parents[1] / "testsets" / "testset-1.0.0-draft.jsonl"
+DRAFT = Path(__file__).resolve().parents[1] / "testsets" / "testset-1.0.0.jsonl"
 
 
 def test_NFR_QUAL_08_the_set_has_five_injection_cases_with_distinct_markers() -> None:

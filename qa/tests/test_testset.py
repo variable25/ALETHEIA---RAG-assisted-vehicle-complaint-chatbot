@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from aletheia_qa.evals.testset import TestSetError, load_testset
 
-DRAFT = Path(__file__).resolve().parents[1] / "testsets" / "testset-1.0.0-draft.jsonl"
+DRAFT = Path(__file__).resolve().parents[1] / "testsets" / "testset-1.0.0.jsonl"
 
 
 def _write(tmp_path: Path, name: str, *lines: str) -> Path:
@@ -14,10 +14,10 @@ def _write(tmp_path: Path, name: str, *lines: str) -> Path:
     return path
 
 
-def test_FR_EVAL_01_the_draft_set_has_the_agreed_composition() -> None:
+def test_FR_EVAL_01_the_v1_set_has_the_agreed_composition() -> None:
     testset = load_testset(DRAFT)
     assert testset.version == "1.0.0"
-    assert testset.draft is True
+    assert testset.draft is False
     counts = testset.composition()
     assert sum(n for key, n in counts.items() if key.startswith("en:factual")) == 40
     assert sum(n for key, n in counts.items() if key.startswith("de:factual")) == 10

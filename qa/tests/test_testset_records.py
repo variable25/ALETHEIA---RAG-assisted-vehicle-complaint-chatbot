@@ -8,7 +8,7 @@ from aletheia_qa.evals.testset import load_testset
 
 FULL_LOAD_MIN_RECORDS = 100_000  # the real load has about 188k records; CI holds the small sample
 ROOT = Path(__file__).resolve().parents[2]
-DRAFT = ROOT / "qa" / "testsets" / "testset-1.0.0-draft.jsonl"
+DRAFT = ROOT / "qa" / "testsets" / "testset-1.0.0.jsonl"
 
 
 def _env() -> dict[str, str]:
