@@ -179,6 +179,25 @@ def test_NFR_QUAL_05_a_record_id_quoted_from_a_cited_card_is_not_an_unknown_iden
     assert unknown_identifiers(result.answer, result.source_texts) == {"24V111000"}
 
 
+def test_FR_EVAL_02_a_refusal_records_whether_the_model_was_called() -> None:
+    from aletheia_qa.evals.runner import result_from_events
+
+    def refusal(llm_called: bool) -> list[tuple[str, dict]]:
+        return [
+            ("token", {"text": "I can't answer that."}),
+            ("sources", {"cited": [], "also_retrieved": [], "no_sources": {"llm_called": llm_called}}),
+            ("done", {"answer_type": "refusal", "flags": []}),
+        ]
+
+    assert result_from_events(CASES[0], refusal(True), 1.0, None).refusal_llm_called is True
+    assert result_from_events(CASES[0], refusal(False), 1.0, None).refusal_llm_called is False
+    answer = [
+        ("sources", {"cited": [], "also_retrieved": []}),
+        ("done", {"answer_type": "answer", "flags": []}),
+    ]
+    assert result_from_events(CASES[0], answer, 1.0, None).refusal_llm_called is None
+
+
 def test_FR_EVAL_02_the_median_latency_of_two_questions_is_the_middle_value() -> None:
     rows = [
         QuestionResult(

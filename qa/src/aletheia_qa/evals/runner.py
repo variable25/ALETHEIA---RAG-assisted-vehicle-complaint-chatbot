@@ -62,6 +62,9 @@ class QuestionResult:
     output_tokens: int = 0
     cost_eur: float = 0.0
     judge_scores: dict[str, Any] = field(default_factory=dict)
+    # Refusals only: True when the model was called and itself said [NO_ANSWER], False when nothing passed the
+    # relevance threshold so no model call happened (``sources.no_sources.llm_called``); None for answers.
+    refusal_llm_called: bool | None = None
     error: str | None = None
 
     @property
@@ -119,6 +122,9 @@ def result_from_events(
             result.retrieved_record_ids = [c["record_id"] for c in [*cited, *also]]
             result.source_texts = [_card_text(c) for c in cited]
             result.source_by_n = {str(c.get("n") or i): _card_text(c) for i, c in enumerate(cited, start=1)}
+            no_sources = data.get("no_sources")
+            if no_sources is not None:
+                result.refusal_llm_called = bool(no_sources.get("llm_called", False))
         elif name == "done":
             result.answer_type = data.get("answer_type")
             result.flags = list(data.get("flags", []))
