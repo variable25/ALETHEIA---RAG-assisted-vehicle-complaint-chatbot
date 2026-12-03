@@ -13,7 +13,7 @@ import json
 import os
 from pathlib import Path
 
-from aletheia_qa.evals.judged import ollama_complete
+from aletheia_qa.evals.judged import MistralJudge, ollama_complete
 from aletheia_qa.judge.judge import calibrate, citation_precision, faithfulness
 
 
@@ -35,6 +35,9 @@ def main() -> int:
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--bodies", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--judge", choices=["ollama", "mistral"], default="ollama")
+    parser.add_argument("--mistral-model", default="mistral-small-latest")
+    parser.add_argument("--ledger", type=Path, default=Path("qa/runs/mistral-spend.json"))
     args = parser.parse_args()
 
     sheet = load_workbook(args.labels).active
@@ -42,8 +45,12 @@ def main() -> int:
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
     run = {r["id"]: r for r in json.loads(args.run.read_text(encoding="utf-8"))["results"]}
     bodies: dict[str, str] = json.loads(args.bodies.read_text(encoding="utf-8"))
-    model = os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
-    complete = ollama_complete(os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"), model)
+    if args.judge == "mistral":
+        model = args.mistral_model
+        complete = MistralJudge(os.environ["MISTRAL_API_KEY"], model, args.ledger)
+    else:
+        model = os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
+        complete = ollama_complete(os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"), model)
 
     per_row: dict[str, dict] = {}
     labels = {"faithful": {}, "citations": {}}
@@ -76,6 +83,11 @@ def main() -> int:
             "accepted_at_80_percent": result.accepted,
             "disagreements": result.disagreements,
         }
+    if isinstance(complete, MistralJudge):
+        print(
+            f"Mistral calls {complete.calls}, tokens in {complete.input_tokens}, out {complete.output_tokens}, "
+            f"ledger EUR {complete.spent():.4f}"
+        )
     document = {"judge_model": model, "run": args.run.name, "summary": summary, "rows": per_row}
     args.out.write_text(json.dumps(document, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(summary, indent=2))

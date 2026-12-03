@@ -1,6 +1,7 @@
 """Judge-based metrics over a finished run (FR-EVAL-04): faithfulness, citation precision, answer relevance.
 
-The judge is any ``complete(prompt) -> str``. ``ollama_complete`` is the local one (Mistral is not approved);
+The judge is any ``complete(prompt) -> str``. ``ollama_complete`` is local; ``MistralJudge`` is the paid
+EU one (approved by Abhishek 2026-12-03 for calibration, hard cap EUR 1, tracked in a ledger file);
 a judge that is the same model as the generator is lenient towards its own wording, so the numbers are only
 quoted after the calibration check (FR-EVAL-05).
 """
@@ -8,7 +9,9 @@ quoted after the calibration check (FR-EVAL-05).
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -47,6 +50,77 @@ def ollama_complete(base_url: str, model: str, timeout: float = 120.0) -> Comple
         return str(response.json()["message"]["content"])
 
     return complete
+
+
+# EUR per 1,000,000 tokens (input, output). Deliberately on the high side of the public list prices, so the
+# spend cap triggers early rather than late. The real bill is on the Mistral console.
+MISTRAL_PRICES_EUR_PER_M = {"mistral-small-latest": (0.2, 0.6), "mistral-medium-latest": (0.5, 2.5)}
+
+
+class SpendCapError(RuntimeError):
+    """The judge stopped because the total Mistral spend would pass the cap."""
+
+
+class MistralJudge:
+    """A judge backed by the Mistral API (EU), temperature 0, JSON output, with a hard spend cap.
+
+    Every call adds its estimated cost to a ledger file, so the cap holds across runs and processes."""
+
+    def __init__(
+        self, api_key: str, model: str, ledger: Path, cap_eur: float = 1.0, timeout: float = 120.0
+    ) -> None:
+        self.api_key, self.model, self.ledger, self.cap_eur, self.timeout = (
+            api_key,
+            model,
+            ledger,
+            cap_eur,
+            timeout,
+        )
+        self.calls = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+
+    def spent(self) -> float:
+        try:
+            return float(json.loads(self.ledger.read_text(encoding="utf-8")).get("eur", 0.0))
+        except (OSError, ValueError):
+            return 0.0
+
+    def _add(self, eur: float) -> None:
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_text(json.dumps({"eur": self.spent() + eur}), encoding="utf-8")
+
+    def __call__(self, prompt: str) -> str:
+        if self.spent() >= self.cap_eur:
+            raise SpendCapError(f"Mistral spend cap of EUR {self.cap_eur:.2f} reached")
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+        }
+        response = httpx.Response(500)
+        for attempt in range(6):
+            response = httpx.post(
+                "https://api.mistral.ai/v1/chat/completions",
+                json=body,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                timeout=self.timeout,
+            )
+            if response.status_code == 429 and attempt < 5:
+                time.sleep(2 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            break
+        data = response.json()
+        usage = data.get("usage", {})
+        tokens_in, tokens_out = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+        price_in, price_out = MISTRAL_PRICES_EUR_PER_M.get(self.model, (2.5, 7.5))
+        self._add((tokens_in * price_in + tokens_out * price_out) / 1_000_000)
+        self.calls += 1
+        self.input_tokens += tokens_in
+        self.output_tokens += tokens_out
+        return str(data["choices"][0]["message"]["content"])
 
 
 def relevance(complete: Complete, question: str, answer: str) -> bool | None:
