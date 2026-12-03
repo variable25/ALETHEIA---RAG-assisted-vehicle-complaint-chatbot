@@ -1,7 +1,7 @@
 """QA-08: compare the developer's hand labels (xlsx: faithful / citations_support) with the local judge.
 
     uv run --package aletheia-qa --with openpyxl python qa/scripts/calibrate_labels.py \
-        --labels qa/reports/calibration-20-v3.xlsx --run qa/runs/<run>.json \
+        --labels qa/reports/calibration-20-final.xlsx --run qa/runs/<run>.json \
         --bodies qa/runs/bodies.json --out qa/reports/calibration-result.json
 
 ``--bodies`` is a JSON object {record_id: full body_text} read from the database (read-only). Only rows whose
