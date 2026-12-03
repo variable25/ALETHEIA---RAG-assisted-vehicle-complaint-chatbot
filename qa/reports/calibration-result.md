@@ -20,3 +20,13 @@ Hand labels: Abhishek, `calibration-20-v3.xlsx` (20 rows, 16 answers + 4 refusal
 4. DE-009 (false refusal): the template refusal does not fit; a "no data available" wording suits better.
 5. EN-016: the question was about one specific car; the answer drifted to other makes (hand label N).
 These are generation-prompt and UI items for Backend / Frontend (dormant): reported to the lead.
+
+## Final labels (2026-12-03, after the second opinion)
+Abhishek accepted two corrections (DE-005 and IN-004 become N / N) and chose to ignore the three smaller points (EN-014 Audi years, DE-008 tailgate wording, IN-002 engine-recall remark). File: `calibration-20-final.xlsx`; result: `calibration-result-final.json`.
+
+| Question | Local 7B judge vs final labels | Needed | Result |
+|---|---|---|---|
+| Faithfulness | 8 of 16 = 50 % | 80 % | Not accepted |
+| Citation support | 10 of 16 = 62.5 % | 80 % | Not accepted |
+
+**Decision:** the local 7B judge is not accepted for the two judge-based targets (faithfulness ≥ 0.85, citation precision ≥ 0.90). They are reported as **not measurable locally** (option 3). Quality is shown by the exact-check targets (all met) and by the hand-labelled sample: 14 of 16 answers fully faithful against their sources after review, 2 with a real error (DE-005, IN-004). A paid Mistral judge stays available in the code (`MistralJudge`, cap EUR 1); the key is set but the account returns 402 until API billing is configured. Re-run `calibrate_labels.py --judge mistral` then.
