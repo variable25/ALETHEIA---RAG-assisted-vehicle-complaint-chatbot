@@ -2,7 +2,7 @@
 
 **Why:** the automatic judge (a local 7B model) is unreliable, especially in German. Your labels tell us how far to trust it, and which of the two judge numbers (faithfulness, citation precision) can be reported. Nothing is paid and nothing is sent anywhere.
 
-**File:** `calibration-20.csv` (open in Excel; UTF-8). 20 rows: 16 answers and 4 refusals (11 English / 9 German rows, 3 injection tests among them) (the `answer_type` column shows which is which). The questions come from the draft test set, the answers from the third stability run on 2026-12-03 (config v4, temperature 0, backend 3d841a6).
+**File:** `calibration-20.xlsx` (open in Excel; fill the yellow columns; `calibration-20.csv` is the same data for tools). 20 rows: 16 answers and 4 refusals (11 English / 9 German rows, 3 injection tests among them) (the `answer_type` column shows which is which). The questions come from the draft test set, the answers from the third stability run on 2026-12-03 (config v4, temperature 0, backend 3d841a6).
 
 ## For each row, read `question`, `answer` and `cited_sources`, then fill in three columns
 1. **faithful**: is every factual claim in the answer supported by the cited source text? `Y` all supported · `N` something is invented, wrong or not in the sources · `part` mostly yes, one detail off.
