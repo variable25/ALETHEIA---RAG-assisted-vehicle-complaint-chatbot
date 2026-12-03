@@ -114,6 +114,7 @@ export default function EvalPage() {
             <Card>
               <h2 className="mb-2 text-[14px] font-semibold">{t("eval.trend")}</h2>
               <Trend
+                label={t("eval.trend")}
                 xKey="date"
                 data={done.map((r) => ({
                   date: formatDate(r.started_at, language),

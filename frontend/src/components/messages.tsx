@@ -122,6 +122,7 @@ function FeedbackBar({ message }: { message: ChatMessage }) {
 
   async function submit(next: "up" | "down", chosen: string[] = []) {
     setRating(next);
+    setSent(false);
     try {
       await sendFeedback({ message_id: message.id, rating: next, reasons: chosen.length ? chosen : undefined });
       setSent(true);
@@ -138,7 +139,10 @@ function FeedbackBar({ message }: { message: ChatMessage }) {
       <button type="button" aria-label={t("feedback.up")} aria-pressed={rating === "up"} className={`rounded-md p-1 hover:bg-sand ${rating === "up" ? "text-sage" : ""}`} onClick={() => submit("up")}>
         <ThumbsUp size={14} aria-hidden="true" />
       </button>
-      <button type="button" aria-label={t("feedback.down")} aria-pressed={rating === "down"} className={`rounded-md p-1 hover:bg-sand ${rating === "down" ? "text-brick" : ""}`} onClick={() => setRating("down")}>
+      <button type="button" aria-label={t("feedback.down")} aria-pressed={rating === "down"} className={`rounded-md p-1 hover:bg-sand ${rating === "down" ? "text-brick" : ""}`} onClick={() => {
+          setRating("down");
+          setSent(false); // the reasons form must show on every thumbs-down, even after a thumbs-up (FR-FB-01/02)
+        }}>
         <ThumbsDown size={14} aria-hidden="true" />
       </button>
       {sent && <span>{t("feedback.thanks")}</span>}

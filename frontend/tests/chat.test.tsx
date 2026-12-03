@@ -159,4 +159,20 @@ describe("FR-UI-01 sources panel rules (D-15)", () => {
     expect(screen.getAllByText(/can.t answer that from the data/)).toHaveLength(2); // heading + sr-only live region
     expect(screen.getByText("179,439")).toBeInTheDocument();
   });
+  it("FR_FB_02 thumbs-down shows the reasons even after a thumbs-up", async () => {
+    api.sendFeedback.mockResolvedValue(undefined);
+    script([
+      meta,
+      { event: "token", data: { text: "Answer [1]." } },
+      { event: "sources", data: { cited: [card], also_retrieved: [] } },
+      { event: "done", data: { answer_type: "answer", flags: [] } },
+    ]);
+    await ask("q");
+    fireEvent.click(await screen.findByRole("button", { name: "Helpful" }));
+    await screen.findByText("Thanks for the feedback");
+    fireEvent.click(screen.getByRole("button", { name: "Not helpful" }));
+    expect(await screen.findByText("What was wrong?")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Wrong facts" })).toBeInTheDocument();
+    expect(screen.queryByText("Thanks for the feedback")).toBeNull();
+  });
 });
