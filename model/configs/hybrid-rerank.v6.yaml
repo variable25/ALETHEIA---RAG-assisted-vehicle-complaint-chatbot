@@ -2,7 +2,9 @@
 # recalls in 2021"): the answer called a model-year-2021 recall "in 2021" although it was issued in 2022, and wrote
 # a campaign number without its last three digits. Prompt v4 (rules 4, 10, 11) says: write "model year YYYY",
 # give a recall's date separately (sources now carry a date attribute), always write full campaign numbers,
-# and never claim the list is complete. Retrieval settings are the same as v5.
+# and never claim the list is complete. Follow-up prompt rewrite v2: only real follow-ups are rewritten and
+# nothing is added that the history does not say (an off-topic message was turned into a vehicle question).
+# Retrieval settings are the same as v5.
 # Versions are immutable once an eval run has used them: change a value by adding a new version, not by editing.
 name: hybrid-rerank
 version: 6
@@ -37,6 +39,6 @@ similarity_threshold: 0.40    # best cosine similarity; used when the reranker i
 prompt_versions:
   answer: v4                  # v4 = v3 + full campaign numbers, "model year", separate date, no claim of completeness
   translate: v1
-  rewrite: v1
+  rewrite: v2
 temperature: 0.2
 max_answer_tokens: 600

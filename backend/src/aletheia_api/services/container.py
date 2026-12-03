@@ -144,10 +144,11 @@ def build_resources(settings: Settings) -> Resources:
             count_records=chunks.count_allowed_records,
             coverage=coverage.get,
             translator=QuestionTranslator(llm, prompts),
-            rewriter=FollowUpRewriter(llm, prompts),
+            rewriter=FollowUpRewriter(llm, prompts, vehicles=vehicle_catalog),
             conversations=conversations,
             spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
             selection=SelectionNote(vehicle_catalog, chunks.count_selection),
+            vehicles=vehicle_catalog,
         ),
         "admin_auth": AdminAuth(
             LoginAttemptRepository(pool.connection),

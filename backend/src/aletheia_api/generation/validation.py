@@ -71,16 +71,29 @@ class SentenceSplitter:
         return [rest] if rest.strip() else []
 
 
+# A sentence that only says something is absent ("No complaints ... were found in the provided data").
+# It would carry citations of records that say nothing of the kind, so it is not delivered (FR-GEN-02).
+_NEGATIVE = re.compile(
+    r"\b(?:no|not|none|nothing|neither)\b[^.!?]{0,80}\b(?:found|identified|available|reported|present|"
+    r"mention\w*|contain\w*|cover\w*|included?)\b"
+    r"|\b(?:keine?[rsn]?|nichts|nicht)\b[^.!?]{0,80}\b(?:gefunden|vorhanden|verfügbar|enthalten|"
+    r"erwähnt|gemeldet|abgedeckt)\b"
+    r"|\bwere\s+found\b|\bwurden\s+keine\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class SentenceCheck:
     text: str  # the sentence without invalid citation markers
     invalid_numbers: list[int]
     unknown_identifiers: list[str]
     echoed_tokens: list[str] = field(default_factory=list)
+    negative: bool = False  # "No complaints ... were found": a statement about absence cites no record
 
     @property
     def deliverable(self) -> bool:
-        return not self.unknown_identifiers and not self.echoed_tokens
+        return not self.unknown_identifiers and not self.echoed_tokens and not self.negative
 
 
 def _normalise(value: str) -> str:
@@ -151,4 +164,10 @@ def check_sentence(sentence: str, sources: list[PromptSource], question: str = "
             t for t in _marker_tokens(cleaned) if _normalise(t) in asked and _normalise(t) not in everything
         ]
     cleaned = _full_campaign_numbers(cleaned, haystack)
-    return SentenceCheck(cleaned, invalid, list(dict.fromkeys(unknown)), list(dict.fromkeys(echoed)))
+    return SentenceCheck(
+        cleaned,
+        invalid,
+        list(dict.fromkeys(unknown)),
+        list(dict.fromkeys(echoed)),
+        negative=bool(_NEGATIVE.search(cleaned)),
+    )

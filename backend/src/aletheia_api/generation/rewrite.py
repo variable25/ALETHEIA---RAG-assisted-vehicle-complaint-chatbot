@@ -11,6 +11,7 @@ on any failure or an unusable result ``rewrite`` returns ``None`` and the origin
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
@@ -19,7 +20,9 @@ from aletheia_model import LLMError, Message
 from aletheia_model.types import Completion
 
 from aletheia_api.generation.prompts import PromptNotFoundError, PromptStore
+from aletheia_api.generation.topic import introduces_new_terms
 from aletheia_api.repositories.conversation_repo import Turn
+from aletheia_api.retrieval.vehicle import VehicleCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +54,12 @@ def render_history(turns: list[Turn]) -> str:
 
 
 class FollowUpRewriter:
-    def __init__(self, llm: Completer, prompts: PromptStore) -> None:
+    def __init__(
+        self, llm: Completer, prompts: PromptStore, vehicles: Callable[[], VehicleCatalog] | None = None
+    ) -> None:
         self._llm = llm
         self._prompts = prompts
+        self._vehicles = vehicles
 
     async def rewrite(self, turns: list[Turn], question: str, version: str) -> Rewrite | None:
         """A standalone version of ``question``, or ``None`` (no history, or the rewrite did not work)."""
@@ -74,6 +80,15 @@ class FollowUpRewriter:
         text = _clean(completion.text)
         if not text or len(text) > MAX_GROWTH * max(len(question), 60):
             logger.warning("rewrite_unusable", extra={"length": len(text)})
+            return None
+        history = render_history(turns)
+        try:
+            invented = introduces_new_terms(text, question, history, self._vehicles)
+        except Exception:  # the guard needs the vehicle catalog; without it the other checks still run
+            invented = introduces_new_terms(text, question, history)
+        if invented:
+            # The rewrite added a year, make or component that nobody mentioned: use the message as typed.
+            logger.warning("rewrite_added_terms")
             return None
         return Rewrite(
             text,
