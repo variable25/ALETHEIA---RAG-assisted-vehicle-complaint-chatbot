@@ -1,11 +1,11 @@
-"""QA-08: compare the developer's hand labels (xlsx, columns faithful / citations_support) with the local judge.
+"""QA-08: compare the developer's hand labels (xlsx: faithful / citations_support) with the local judge.
 
     uv run --package aletheia-qa --with openpyxl python qa/scripts/calibrate_labels.py \
-        --labels qa/reports/calibration-20-v3.xlsx --run qa/runs/<run>.json --bodies qa/runs/bodies.json \
-        --out qa/reports/calibration-result.json
+        --labels qa/reports/calibration-20-v3.xlsx --run qa/runs/<run>.json \
+        --bodies qa/runs/bodies.json --out qa/reports/calibration-result.json
 
-``--bodies`` is a JSON object {record_id: full body_text} read from the database (read-only). Only rows whose answer
-was an answer (not a refusal) are compared. Judge verdict = every claim / citation supported (score 1.0).
+``--bodies`` is a JSON object {record_id: full body_text} read from the database (read-only). Only rows whose
+was an answer (not a refusal) are compared. Judge verdict = every claim or citation supported (score 1.0).
 """
 
 import argparse
@@ -28,7 +28,7 @@ def _repair(text: str) -> str:
 
 
 def main() -> int:
-    from openpyxl import load_workbook
+    from openpyxl import load_workbook  # pyright: ignore[reportMissingModuleSource]
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--labels", type=Path, required=True)
@@ -37,7 +37,9 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
-    rows = list(load_workbook(args.labels).active.iter_rows(min_row=2, values_only=True))
+    sheet = load_workbook(args.labels).active
+    assert sheet is not None
+    rows = list(sheet.iter_rows(min_row=2, values_only=True))
     run = {r["id"]: r for r in json.loads(args.run.read_text(encoding="utf-8"))["results"]}
     bodies: dict[str, str] = json.loads(args.bodies.read_text(encoding="utf-8"))
     model = os.environ.get("OLLAMA_CHAT_MODEL", "qwen2.5:7b-instruct")
@@ -47,7 +49,7 @@ def main() -> int:
     labels = {"faithful": {}, "citations": {}}
     verdicts = {"faithful": {}, "citations": {}}
     for row in rows:
-        qid, answer_type, faithful, citations = row[1], row[3], row[7], row[8]
+        qid, answer_type, faithful, citations = str(row[1]), row[3], row[7], row[8]
         if answer_type != "answer":
             continue
         result = run[qid]
