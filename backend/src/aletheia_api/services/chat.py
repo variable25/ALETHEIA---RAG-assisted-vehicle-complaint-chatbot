@@ -483,7 +483,8 @@ class ChatService:
                 q_en = translation.text
                 usage.add_counts(translation.input_tokens, translation.output_tokens, translation.cost_eur)
         candidates = await self._retriever.retrieve(question, q_en, filters, cfg.retrieval)
-        ranked = await self._ranker.run(question, candidates, cfg.retrieval)
+        rerank_question = q_en if q_en and cfg.retrieval.rerank_english else question
+        ranked = await self._ranker.run(rerank_question, candidates, cfg.retrieval)
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []
 
         if ranked.refuse:

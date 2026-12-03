@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_host: str = "https://cloud.langfuse.com"
-    active_config: str = "hybrid-rerank.v1"
+    active_config: str = "hybrid-rerank.v5"
     # Folders of the versioned config and prompt files (relative to the working directory = repo root).
     config_dir: str = "model/configs"
     prompts_dir: str = "model/prompts"
