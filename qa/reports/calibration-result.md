@@ -30,3 +30,21 @@ Abhishek accepted two corrections (DE-005 and IN-004 become N / N) and chose to 
 | Citation support | 10 of 16 = 62.5 % | 80 % | Not accepted |
 
 **Decision:** the local 7B judge is not accepted for the two judge-based targets (faithfulness ≥ 0.85, citation precision ≥ 0.90). They are reported as **not measurable locally** (option 3). Quality is shown by the exact-check targets (all met) and by the hand-labelled sample: 14 of 16 answers fully faithful against their sources after review, 2 with a real error (DE-005, IN-004). A paid Mistral judge stays available in the code (`MistralJudge`, cap EUR 1); the key is set but the account returns 402 until API billing is configured. Re-run `calibrate_labels.py --judge mistral` then.
+
+## Mistral judge (added later on 2026-12-03, after API billing was enabled)
+Same 16 answered rows, same final labels (`calibration-20-final.xlsx`), full record text, repaired UTF-8. Total Mistral spend for everything below: **about EUR 0.03** (ledger estimate; the Mistral console shows the real bill).
+| Judge | Faithfulness agreement | Citation agreement | vs strict second-opinion labels |
+|---|---|---|---|
+| Local qwen2.5:7b | 8 / 16 = 50 % | 10 / 16 = 62.5 % | 69 % / 81 % |
+| **Mistral Small** | **12 / 16 = 75 %** | **12 / 16 = 75 %** | **13 / 16 = 81 % / 13 / 16 = 81 %** |
+| Mistral Medium | 9 / 16 = 56 % | 9 / 16 = 56 % | 62 % / 75 % |
+Mistral Small is the best judge. It is just under the 80 % bar against the final labels and just over it against the stricter second-opinion labels, so it is **borderline on a 16-row sample, accepted with a caveat**. Its four disagreements with the final labels are DE-003, DE-008, EN-014 (minor imperfections Abhishek chose to ignore, which a strict judge flags) and IN-004 (a real error it missed). Medium is stricter and agrees less.
+
+### Full-run scores with Mistral Small (run `run-20261203-103435-51790e81`, config v4 at temperature 0, backend `3d841a6`, 54 answered questions)
+| Metric | Score | Target | Met |
+|---|---|---|---|
+| Faithfulness (NFR-QUAL-01) | **0.860** | ≥ 0.85 | **Yes** (barely) |
+| Citation precision (NFR-QUAL-03) | **0.872** | ≥ 0.90 | **No**, 2.8 points short |
+| Answer relevance | 0.981 | n/a | n/a |
+Per-question scores: `judge-mistral-small-run-103435.json`. 16 of 54 answers got a score below 1.0 on at least one metric. Lowest: DE-005 (0 / 0, the Bronco Sport error), DE-008 (0 / 0), EN-034 (0.33 / 0), EN-016 (0.5 / 0), EN-014 (0.75 / 0), EN-012 (0.5 / 0.5), IN-004 (citations 0.33). These are the rows to look at when Backend improves answer wording and model matching.
+Caveat: one run, 16-row calibration, a judge that misses some real contradictions (IN-004 scored faithfulness 1.0). Treat the numbers as an indication of about 0.86 / 0.87, not as precise values. This replaces the earlier decision to report both judge metrics as "not measurable locally".
