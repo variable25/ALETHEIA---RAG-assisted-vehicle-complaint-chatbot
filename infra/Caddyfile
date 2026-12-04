@@ -1,0 +1,26 @@
+# HTTPS front door (NFR-SEC-02, NFR-SEC-05). Caddy gets and renews the certificate for {$DOMAIN} by itself.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Data loads run from the maintainer's laptop (GPU) through an SSH tunnel. Starting one here would load a
+	# second embedding model next to the API and run the 4 GB server out of memory.
+	@ingestion {
+		method POST
+		path /api/v1/admin/ingestion-runs /api/v1/admin/ingestion-runs/*
+	}
+	respond @ingestion "Data loads are run by the maintainer, not on this server." 403
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# flush_interval -1: stream answers (Server-Sent Events) through without buffering.
+	reverse_proxy web:3000 {
+		flush_interval -1
+	}
+}

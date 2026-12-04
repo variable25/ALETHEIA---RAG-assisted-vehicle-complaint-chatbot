@@ -1,0 +1,75 @@
+# Production stack on one server (D-39). From the repository root:
+#   docker compose -f infra/docker-compose.prod.yml --env-file .env up -d --build
+# Every service restarts on its own after a reboot or a VM stop/start. Only Caddy is reachable from the
+# internet (80/443); Postgres listens on the server's localhost for the laptop's SSH tunnel (data refresh).
+name: aletheia
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aletheia}
+      POSTGRES_USER: ${POSTGRES_USER:-aletheia_owner}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      LLM_PROVIDER: mistral
+      ACTIVE_CONFIG: ${ACTIVE_CONFIG:-hybrid.v2}
+      EMBEDDING_DEVICE: cpu
+      TRUST_FORWARDED_FOR: "true"
+      SESSION_COOKIE_SECURE: "true"
+    volumes:
+      - models:/models
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/docker/web.Dockerfile
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://api:8000
+    depends_on:
+      - api
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+
+volumes:
+  pgdata:
+  models:
+  caddy_data:
+  caddy_config:
