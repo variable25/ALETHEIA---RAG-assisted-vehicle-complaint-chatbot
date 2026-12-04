@@ -50,3 +50,14 @@ def test_FR_ADM_03_not_a_mapping_or_not_yaml_is_a_config_error(tmp_path: Path, b
     write(tmp_path, body)
     with pytest.raises(ConfigError, match=r"bad\.v1\.yaml"):
         load_pipeline_config("bad.v1", tmp_path)
+
+
+def test_FR_ADM_03_deploy_config_is_v6_without_the_reranker() -> None:
+    deploy = load_pipeline_config("hybrid.v2", CONFIGS)
+    base = load_pipeline_config("hybrid-rerank.v6", CONFIGS)
+    assert deploy.id == "hybrid.v2"
+    assert deploy.retrieval.reranker_on is False
+    assert deploy.retrieval.similarity_threshold == 0.40
+    assert deploy.prompt_versions == base.prompt_versions
+    same = base.retrieval.model_copy(update={"reranker_on": False})
+    assert deploy.retrieval == same
