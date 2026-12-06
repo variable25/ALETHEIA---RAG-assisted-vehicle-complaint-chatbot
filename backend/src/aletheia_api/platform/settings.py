@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     # FR-ADM-01: one admin account from the environment; the password only as an argon2 hash.
     admin_username: str = "admin"
     admin_password_hash: SecretStr = SecretStr("")
+    # Local development only: with APP_ENV=development a plain ADMIN_DEV_PASSWORD replaces the hash, so a
+    # developer can change it in .env without making a hash. Anywhere else it is ignored (the default is
+    # production, and the production compose file sets APP_ENV=production explicitly).
+    app_env: Literal["development", "production"] = "production"
+    admin_dev_password: SecretStr = SecretStr("")
     # NFR-PRIV-01: the session cookie is Secure. Browsers accept it on http://localhost too.
     session_cookie_secure: bool = True
     # NFR-AVL-04 and NFR-SEC-08. A cap of 0 or less stops all answering.

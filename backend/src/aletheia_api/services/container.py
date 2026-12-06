@@ -33,7 +33,7 @@ from aletheia_api.generation.refusal import CoverageCache
 from aletheia_api.generation.rewrite import FollowUpRewriter
 from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.translate import QuestionTranslator
-from aletheia_api.platform.admin_auth import AdminAuth
+from aletheia_api.platform.admin_auth import AdminAuth, password_hash_for
 from aletheia_api.platform.pipeline_config import load_pipeline_config
 from aletheia_api.platform.rate_limit import RateLimiter, SpendGuard
 from aletheia_api.platform.request_id import get_request_id, get_trace_id
@@ -153,7 +153,11 @@ def build_resources(settings: Settings) -> Resources:
         "admin_auth": AdminAuth(
             LoginAttemptRepository(pool.connection),
             username=settings.admin_username,
-            password_hash=settings.admin_password_hash.get_secret_value(),
+            password_hash=password_hash_for(
+                settings.app_env,
+                settings.admin_password_hash.get_secret_value(),
+                settings.admin_dev_password.get_secret_value(),
+            ),
             secret=settings.session_secret.get_secret_value(),
             secure_cookie=settings.session_cookie_secure,
         ),

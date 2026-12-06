@@ -42,6 +42,19 @@ _SALT = "aletheia-admin-session"
 _hasher = PasswordHasher()
 
 
+def password_hash_for(app_env: str, password_hash: str, dev_password: str) -> str:
+    """The argon2 hash that sign-in checks.
+
+    With ``APP_ENV=development`` and an ``ADMIN_DEV_PASSWORD``, that plain password is hashed here at
+    startup and used instead of ``ADMIN_PASSWORD_HASH`` (local development only). In production the plain
+    password is ignored and only the hash counts.
+    """
+    if app_env == "development" and dev_password:
+        logger.warning("admin_dev_password_in_use")
+        return _hasher.hash(dev_password)
+    return password_hash
+
+
 class LoginAttempts(Protocol):
     def failures_since(self, ip_hash: str, since: datetime.datetime) -> list[datetime.datetime]: ...
 
