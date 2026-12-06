@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 MAX_ANSWER_CHARS = 400  # an earlier answer is shown to the model only in part
 MAX_GROWTH = 6
+OFF_TOPIC = "OFF_TOPIC"  # what a prompt that judges topics (rewrite v3+) answers for an unrelated message
 _QUOTES = "\"'" + chr(0x201C) + chr(0x201D)
 
 
@@ -41,6 +42,7 @@ class Rewrite:
     input_tokens: int
     output_tokens: int
     cost_eur: Decimal
+    off_topic: bool = False  # the model said the message has nothing to do with vehicles (text is then "")
 
 
 def render_history(turns: list[Turn]) -> str:
@@ -51,6 +53,11 @@ def render_history(turns: list[Turn]) -> str:
             answer = answer[: MAX_ANSWER_CHARS - 1].rstrip() + "…"
         lines.append(f"User: {' '.join(turn.question.split())}\nAssistant: {answer}")
     return "\n".join(lines)
+
+
+def judges_topic(prompt: str) -> bool:
+    """True when a rewrite prompt can answer ``OFF_TOPIC`` (rewrite v3 and later)."""
+    return OFF_TOPIC in prompt
 
 
 class FollowUpRewriter:
@@ -78,6 +85,10 @@ class FollowUpRewriter:
             logger.warning("rewrite_failed", extra={"error": type(exc).__name__})
             return None
         text = _clean(completion.text)
+        cost = completion.cost_eur or Decimal(0)
+        if text.strip(" .").upper() == OFF_TOPIC:
+            usage = completion.usage
+            return Rewrite("", usage.input_tokens, usage.output_tokens, cost, off_topic=True)
         if not text or len(text) > MAX_GROWTH * max(len(question), 60):
             logger.warning("rewrite_unusable", extra={"length": len(text)})
             return None
@@ -94,7 +105,7 @@ class FollowUpRewriter:
             text,
             completion.usage.input_tokens,
             completion.usage.output_tokens,
-            completion.cost_eur or Decimal(0),
+            cost,
         )
 
 

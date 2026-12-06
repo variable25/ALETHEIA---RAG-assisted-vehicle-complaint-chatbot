@@ -42,7 +42,8 @@ _DIGIT = re.compile(r"\d")
 # Words that refer back to the conversation: with history, such a message is a follow-up.
 _FOLLOW_UP = re.compile(
     r"\b(?:it|its|that|this|those|these|them|they|there|one|ones|also|too|same|other|another|more|again|"
-    r"instead|previous|before|above|earlier|asked|said|mentioned|why|how\s+many|what\s+about|how\s+about|"
+    r"instead|previous|before|above|earlier|asked|said|mentioned|meant|mean|only|just|why|how\s+many|"
+    r"what\s+about|how\s+about|"
     r"which|"
     r"es|dies\w*|davon|dazu|dafür|dabei|auch|noch|mehr|wieder|stattdessen|vorher|oben|gefragt|gesagt|"
     r"warum|wieso|weshalb|wie\s+viele|was\s+ist\s+mit|wie\s+sieht|welche\w*)\b"
@@ -68,7 +69,7 @@ def is_off_topic(message: str, has_history: bool, catalog: VehicleCatalog | None
     text = " ".join(message.split())
     if not text or _DIGIT.search(text) or _DOMAIN.search(text):
         return False
-    if catalog is not None and catalog.find_make(text) is not None:
+    if catalog is not None and (catalog.find_make(text) is not None or catalog.find_model(text) is not None):
         return False
     if has_history and (_FOLLOW_UP.search(text) or len(_WORD.findall(text)) <= SHORT_FOLLOW_UP_WORDS):
         return False

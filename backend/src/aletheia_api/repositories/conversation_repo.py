@@ -36,7 +36,7 @@ _ADD = sql.SQL(
 )
 _TOUCH = sql.SQL("UPDATE conversations SET updated_at = now() WHERE id = %(id)s")
 _RECENT = sql.SQL(
-    """SELECT role::text, text, answer_type::text, language
+    """SELECT role::text, text, answer_type::text, language, rewritten_question
        FROM messages WHERE conversation_id = %(id)s ORDER BY created_at DESC, id LIMIT %(limit)s"""
 )
 
@@ -98,6 +98,7 @@ class Turn:
     question: str
     answer: str
     language: str | None = None
+    rewritten: str | None = None  # the standalone question the follow-up was searched as, if any
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,12 +216,12 @@ class ConversationRepository:
 def _pair(rows: list[tuple[Any, ...]]) -> list[Turn]:
     """Pair each user message with the assistant message after it (rows are oldest first)."""
     turns: list[Turn] = []
-    question: tuple[str, str | None] | None = None
-    for role, text, answer_type, language in rows:
+    question: tuple[str, str | None, str | None] | None = None
+    for role, text, answer_type, language, rewritten in rows:
         if role == "user":
-            question = (text, language)
+            question = (text, language, rewritten)
         elif question is not None and answer_type in ("answer", "refusal"):
-            turns.append(Turn(question[0], text, question[1] or language))
+            turns.append(Turn(question[0], text, question[1] or language, question[2]))
             question = None
         else:
             question = None

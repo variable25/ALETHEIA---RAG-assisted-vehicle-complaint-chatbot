@@ -111,6 +111,27 @@ class VehicleCatalog:
         padded = _padded(texts)
         return {make for n, make in self._makes.items() if f" {n} " in padded}
 
+    def find_model(self, text: str, make: str | None = None) -> tuple[str, str] | None:
+        """(make, model) for a model named without its make ("I meant the Civic"), or ``None``.
+
+        With ``make`` only that make's models count. Without it the model must belong to one make only.
+        Short model names without a digit ("ONE", "UP") are ignored: they are ordinary words too.
+        """
+        padded = _padded((text,))
+        hits: dict[str, tuple[int, str]] = {}
+        for norm_make, models in self._models.items():
+            if make is not None and self._makes[norm_make] != make:
+                continue
+            for norm_model, model in models:
+                distinctive = len(norm_model) >= 4 or any(c.isdigit() for c in norm_model)
+                if distinctive and f" {norm_model} " in padded:
+                    hits[self._makes[norm_make]] = (len(norm_model), model)
+                    break
+        if len(hits) != 1:
+            return None
+        found_make, (_, model) = next(iter(hits.items()))
+        return found_make, model
+
     def find(self, *texts: str) -> VehicleMention | None:
         """The vehicle named in the texts, or ``None``.
 
