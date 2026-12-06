@@ -36,6 +36,7 @@ services:
       EMBEDDING_DEVICE: cpu
       TRUST_FORWARDED_FOR: "true"
       SESSION_COOKIE_SECURE: "true"
+      APP_ENV: production  # ADMIN_DEV_PASSWORD is ignored here; only ADMIN_PASSWORD_HASH counts
     volumes:
       - models:/models
     depends_on:
