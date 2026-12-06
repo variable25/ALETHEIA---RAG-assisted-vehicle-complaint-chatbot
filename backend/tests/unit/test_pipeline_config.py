@@ -61,3 +61,14 @@ def test_FR_ADM_03_deploy_config_is_v6_without_the_reranker() -> None:
     assert deploy.prompt_versions == base.prompt_versions
     same = base.retrieval.model_copy(update={"reranker_on": False})
     assert deploy.retrieval == same
+
+
+def test_FR_ADM_03_deploy_config_v3_only_raises_the_similarity_threshold() -> None:
+    v2 = load_pipeline_config("hybrid.v2", CONFIGS)
+    v3 = load_pipeline_config("hybrid.v3", CONFIGS)
+    assert v3.id == "hybrid.v3"
+    assert v3.retrieval.reranker_on is False
+    assert v3.retrieval.similarity_threshold == 0.55
+    assert v3.retrieval.answer_sources == 4
+    assert v3.retrieval == v2.retrieval.model_copy(update={"similarity_threshold": 0.55})
+    assert v3.prompt_versions == v2.prompt_versions

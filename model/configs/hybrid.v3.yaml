@@ -1,0 +1,44 @@
+# Pipeline config "hybrid" v3: the DEPLOY config for the 4 GB CPU server (Mistral generator, no GPU).
+# It is hybrid.v2 (hybrid-rerank.v6 with reranker_on: false) with one change: similarity_threshold 0.55
+# instead of 0.40. Chosen from the v2 eval (qa/reports/hybrid-v2-eval-2026-12-06.md): the lowest best score of an
+# answerable question was 0.627, so 0.55 keeps every answerable question and refuses UN-003, UN-005 and UN-010
+# before the model is called. Known: about 12.7% false refusals with the reranker off (the model answers
+# [NO_ANSWER]); accepted for now. Everything else, including answer_sources 4, is the same as v2.
+# The local default stays hybrid-rerank.v6.
+# Versions are immutable once an eval run has used them: change a value by adding a new version, not by editing.
+name: hybrid
+version: 3
+
+# --- retrieval (FR-RET-02) ---
+chunking_strategy: default-v1
+embedding_model: bge-m3
+retrieval_mode: hybrid        # vector | fts | hybrid
+k_vector: 50
+k_fts: 50
+rrf_k: 60
+fts_match: any                # any = chunk needs one query term; all = every term (strict)
+vehicle_boost: true           # extra searches limited to the vehicle named in the question
+vehicle_boost_k: 20           # list size of each of the two extra searches
+
+# --- reranking (FR-RET-03) ---
+reranker_on: false
+reranker_device: auto         # auto | cpu | cuda. About 0.2 s on GPU, about 3.5 s on CPU (then it falls back)
+rerank_candidates: 30
+rerank_top_n: 6               # 3..10
+rerank_timeout_s: 2.0
+rerank_vehicle_list: true     # reranker reads the full vehicle list of each recall
+rerank_english: true          # German question: the reranker reads the English translation
+answer_sources: 4             # chunks given to the model (<= rerank_top_n); the rest show as also retrieved
+
+# --- relevance threshold (FR-RET-04) ---
+# PROVISIONAL: to be chosen from eval data, not guessed. Refuse before the LLM when the best score is lower.
+relevance_threshold: 0.05     # best reranker score (0..1)
+similarity_threshold: 0.55    # best cosine similarity; used when the reranker is off or fell back
+
+# --- generation (FR-GEN-07: prompts are versioned files in model/prompts, referenced here) ---
+prompt_versions:
+  answer: v4                  # v4 = v3 + full campaign numbers, "model year", separate date, no claim of completeness
+  translate: v1
+  rewrite: v2
+temperature: 0.2
+max_answer_tokens: 600
