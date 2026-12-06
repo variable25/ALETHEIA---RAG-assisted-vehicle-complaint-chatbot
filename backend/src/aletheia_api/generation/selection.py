@@ -31,7 +31,7 @@ Count = Callable[
 RANGE_DASH = chr(0x2013)  # en dash in "2020-2022"
 _TYPE = {
     "en": {"recall": "recalls", "complaint": "complaints", None: "records"},
-    "de": {"recall": "Rückrufen", "complaint": "Beschwerden", None: "Datensätzen"},
+    "de": {"recall": "Rückrufe", "complaint": "Beschwerden", None: "Datensätze"},
 }
 
 
@@ -67,12 +67,12 @@ def selection_text(
     kind = _TYPE[language][selection.kind]
     if language == "de":
         return (
-            f"Gezeigt werden {shown} von {total} passenden {kind} für {subject}. "
+            f"Diese Antwort nennt {shown} der {total} erfassten {kind} für {subject}. "
             "Mit Modell oder Komponente lässt sich die Auswahl eingrenzen."
         )
     return (
-        f"Showing {shown} of {total} matching {kind} for {subject}. "
-        "Narrow down by model or component for more."
+        f"This answer cites {shown} of the {total} {kind} in the data for {subject}. "
+        "Add a model or component to narrow it down."
     )
 
 
