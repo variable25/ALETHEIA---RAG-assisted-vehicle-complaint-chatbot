@@ -72,3 +72,11 @@ def test_FR_ADM_03_deploy_config_v3_only_raises_the_similarity_threshold() -> No
     assert v3.retrieval.answer_sources == 4
     assert v3.retrieval == v2.retrieval.model_copy(update={"similarity_threshold": 0.55})
     assert v3.prompt_versions == v2.prompt_versions
+
+
+def test_FR_RET_05_deploy_config_v4_only_switches_to_the_topic_judging_rewrite_prompt() -> None:
+    v3 = load_pipeline_config("hybrid.v3", CONFIGS)
+    v4 = load_pipeline_config("hybrid.v4", CONFIGS)
+    assert v4.id == "hybrid.v4"
+    assert v4.retrieval == v3.retrieval
+    assert v4.prompt_versions == {**v3.prompt_versions, "rewrite": "v3"}

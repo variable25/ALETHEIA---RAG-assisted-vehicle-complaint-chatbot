@@ -1053,11 +1053,12 @@ async def test_FR_RET_05_conversation_without_history_makes_no_rewrite_call() ->
     assert rewriter.calls == []
 
 
-async def test_FR_RET_05_failed_rewrite_uses_the_original_question() -> None:
+async def test_FR_RET_05_failed_rewrite_uses_the_message_with_the_conversation_memory() -> None:
     rig = conversational(FakeConversations([TESLA_TURN]), FakeRewriter(None))
     events = await run_in(rig, conversation_id=str(EXISTING))
-    assert rig.retriever.calls[0][0] == "and for 2022?"
-    assert data(events, "meta")["rewritten_question"] is None
+    # without a vehicle catalog the memory still knows the kind (recalls); the year comes from the message
+    assert rig.retriever.calls[0][0] == "and for 2022? (recalls)"
+    assert data(events, "meta")["rewritten_question"] == "and for 2022? (recalls)"
     assert data(events, "done")["answer_type"] == "answer"
 
 
@@ -1601,3 +1602,90 @@ async def test_FR_RET_05_a_real_follow_up_is_still_rewritten_next_to_the_off_top
     rig = conversational(conversations, rewriter)
     await run_in(rig, conversation_id=str(EXISTING), question="what about brakes")
     assert len(rewriter.calls) == 1
+
+
+# --- FR-RET-05: conversation memory and topic judging by the rewriter ----------------------------
+
+TOPIC_CONFIG = CONFIG.model_copy(update={"prompt_versions": {"answer": "v1", "rewrite": "v3"}})
+HONDA_TURN = Turn("Give me all Honda recalls for model year 2021", "Recall 21V100000 [1].", "en")
+
+
+def honda_catalog() -> Any:
+    from aletheia_api.retrieval.vehicle import VehicleCatalog
+
+    return VehicleCatalog([("HONDA", "CIVIC"), ("HONDA", "CR-V"), ("TOYOTA", "CAMRY"), ("TESLA", "MODEL 3")])
+
+
+def remembering(rewriter: FakeRewriter, config: PipelineConfig = CONFIG) -> Rig:
+    rig = conversational(FakeConversations([HONDA_TURN]), rewriter)
+    rig.service._vehicles = honda_catalog  # pyright: ignore[reportPrivateUsage]
+    rig.service._config = lambda: config  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+@pytest.mark.parametrize(
+    ("question", "searched"),
+    [
+        ("and for 2022?", "and for 2022? (Honda, recalls)"),
+        ("only complaints", "only complaints (Honda, model year 2021)"),
+        ("what about Toyota?", "what about Toyota? (model year 2021, recalls)"),
+        ("I meant the Civic", "I meant the Civic (model year 2021, recalls)"),
+    ],
+)
+async def test_FR_RET_05_a_failed_rewrite_keeps_what_the_conversation_is_about(
+    question: str, searched: str
+) -> None:
+    rig = remembering(FakeRewriter(None), TOPIC_CONFIG)
+    events = await run_in(rig, conversation_id=str(EXISTING), question=question)
+    assert rig.retriever.calls[0][0] == searched
+    assert data(events, "meta")["rewritten_question"] == searched
+
+
+async def test_FR_RET_05_a_rewrite_that_lost_the_make_gets_it_back() -> None:
+    rig = remembering(FakeRewriter(Rewrite("Recalls for model year 2022", 1, 1, Decimal(0))))
+    await run_in(rig, conversation_id=str(EXISTING), question="and 2022?")
+    assert rig.retriever.calls[0][0] == "Recalls for model year 2022 (Honda)"
+
+
+async def test_FR_RET_05_a_complete_rewrite_is_used_unchanged() -> None:
+    full = "Give me all Honda recalls for model year 2022"
+    rig = remembering(FakeRewriter(Rewrite(full, 1, 1, Decimal(0))))
+    await run_in(rig, conversation_id=str(EXISTING), question="and 2022?")
+    assert rig.retriever.calls[0][0] == full
+
+
+async def test_FR_GEN_04_the_rewriter_can_call_a_follow_up_off_topic_and_its_cost_is_counted() -> None:
+    rewriter = FakeRewriter(Rewrite("", 50, 2, Decimal("0.0001"), off_topic=True))
+    rig = with_spend(remembering(rewriter, TOPIC_CONFIG), FakeSpend())
+    events = await run_in(rig, conversation_id=str(EXISTING), question="who won the football match?")
+    assert len(rewriter.calls) == 1
+    assert rig.retriever.calls == [] and rig.generator.calls == []
+    assert data(events, "done")["answer_type"] == "refusal"
+    assert data(events, "meta")["rewritten_question"] is None
+    assert rig.service._spend.recorded == [Decimal("0.0001")]  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_FR_GEN_04_with_a_topic_judging_prompt_a_rule_off_topic_follow_up_goes_to_the_rewriter() -> (
+    None
+):
+    rewriter = FakeRewriter(Rewrite("Honda Civic recalls for model year 2021", 1, 1, Decimal(0)))
+    rig = remembering(rewriter, TOPIC_CONFIG)
+    events = await run_in(
+        rig, conversation_id=str(EXISTING), question="hmm, I was thinking of something else"
+    )
+    assert len(rewriter.calls) == 1
+    assert data(events, "done")["answer_type"] == "answer"
+
+
+async def test_FR_GEN_04_with_a_topic_judging_prompt_a_failed_rewrite_leaves_the_rules_in_charge() -> None:
+    rig = remembering(FakeRewriter(None), TOPIC_CONFIG)
+    events = await run_in(rig, conversation_id=str(EXISTING), question="are u interested in football?")
+    assert rig.retriever.calls == []
+    assert data(events, "done")["answer_type"] == "refusal"
+
+
+async def test_FR_RET_05_a_rewrite_that_keeps_the_old_year_is_replaced_by_the_memory() -> None:
+    rig = remembering(FakeRewriter(Rewrite("Honda recalls for 2021 and also 2023?", 1, 1, Decimal(0))))
+    events = await run_in(rig, conversation_id=str(EXISTING), question="and 2023?")
+    assert rig.retriever.calls[0][0] == "and 2023? (Honda, recalls)"
+    assert data(events, "meta")["rewritten_question"] == "and 2023? (Honda, recalls)"

@@ -49,10 +49,11 @@ from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
 from aletheia_api.generation.injection import strip_instructions
 from aletheia_api.generation.language import detect_language
+from aletheia_api.generation.memory import complete, usable
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.generation.refusal import refusal_text, suggestions
-from aletheia_api.generation.rewrite import Rewrite
+from aletheia_api.generation.rewrite import Rewrite, judges_topic
 from aletheia_api.generation.router import OFF_TOPIC, Route, classify
 from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.small_talk import small_talk_reply
@@ -307,9 +308,13 @@ class ChatService:
         if sanitised.removed:
             logger.warning("chat_instructions_removed", extra={"trace_id": trace_id})
         asked = sanitised.text
-        # An off-topic message ("are u interested in football?") is decided on the raw text, before any
-        # rewrite: the rewriter would turn it into a vehicle question from the history. No search, no model.
-        if route.kind == "question" and await self._is_off_topic(asked, bool(history)):
+        # An off-topic message ("are u interested in football?") is decided on the raw text by word rules,
+        # before any rewrite: an older rewriter would turn it into a vehicle question from the history.
+        # In a conversation whose rewrite prompt judges topics itself (rewrite v3+, it answers OFF_TOPIC),
+        # a message the rules call off-topic ("I meant the Civic") goes to the rewriter, which decides.
+        rule_off_topic = route.kind == "question" and await self._is_off_topic(asked, bool(history))
+        ask_rewriter = bool(history) and self._rewriter is not None and self._judges_topic(cfg)
+        if rule_off_topic and not ask_rewriter:
             route = OFF_TOPIC
             logger.info("chat_off_topic", extra={"trace_id": trace_id})
         standalone = asked
@@ -327,8 +332,18 @@ class ChatService:
                         history, asked, cfg.prompt_versions.get("rewrite", "v1")
                     )
                     if rewrite is not None:
-                        rewritten = standalone = rewrite.text
                         usage.add_counts(rewrite.input_tokens, rewrite.output_tokens, rewrite.cost_eur)
+                    if (rewrite is not None and rewrite.off_topic) or (rewrite is None and rule_off_topic):
+                        route = OFF_TOPIC
+                        logger.info("chat_off_topic", extra={"trace_id": trace_id})
+                    else:
+                        # Conversation memory: what the rewrite (or, when it failed, the message) misses of
+                        # the conversation's vehicle, years and kind is added in brackets.
+                        standalone = await self._remember(
+                            rewrite.text if rewrite is not None else None, asked, history, language
+                        )
+                        if rewrite is not None or standalone != asked:
+                            rewritten = standalone
             except Exception as exc:
                 early_error = self._map_error(exc, trace_id)
 
@@ -398,7 +413,9 @@ class ChatService:
         finally:
             # NFR-SEC-08: every question that reached the model adds its cost (translation, rewrite and
             # answer) to the day's total, whether it ended in an answer, a refusal, an error or a Stop.
-            if route.kind == "question" and early_error is None and self._spend is not None:
+            # an off-topic rewrite cost something too
+            charged = route.kind == "question" or usage.cost_eur > 0
+            if charged and early_error is None and self._spend is not None:
                 await asyncio.shield(asyncio.to_thread(self._spend.record, usage.cost_eur))
 
     # -- internals ------------------------------------------------------------------------------
@@ -436,6 +453,28 @@ class ChatService:
             raise
         except Exception as exc:
             yield self._map_error(exc, trace_id)
+
+    def _judges_topic(self, cfg: PipelineConfig) -> bool:
+        try:
+            return judges_topic(self._prompts.get("rewrite", cfg.prompt_versions.get("rewrite", "v1")))
+        except Exception:  # an unknown prompt version: the rewriter will fail too, the rules decide
+            return False
+
+    async def _remember(
+        self, rewrite: str | None, asked: str, history: list[Turn], language: Language
+    ) -> str:
+        """The question to search: the rewrite (or, if it failed or contradicts the conversation, the
+        message as typed), with what it misses of the conversation's topic added in brackets."""
+        catalog: VehicleCatalog | None = None
+        if self._vehicles is not None:
+            try:
+                catalog = await asyncio.to_thread(self._vehicles)
+            except Exception:  # without the catalog only years and recall/complaint are remembered
+                logger.warning("vehicle_catalog_unavailable")
+        if rewrite is not None and not usable(rewrite, asked, history, catalog):
+            logger.warning("rewrite_inconsistent")
+            rewrite = None
+        return complete(rewrite if rewrite is not None else asked, asked, history, catalog, language)
 
     async def _is_off_topic(self, text: str, has_history: bool) -> bool:
         catalog: VehicleCatalog | None = None

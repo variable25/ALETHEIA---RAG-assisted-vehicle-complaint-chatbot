@@ -132,17 +132,17 @@ def test_FR_UI_07_title_is_cut_to_60_characters() -> None:
 
 def test_FR_RET_05_pairing_keeps_answers_and_refusals_only() -> None:
     rows = [
-        ("user", "q1", None, "en"),
-        ("assistant", "a1", "answer", "en"),
-        ("user", "hi", None, "en"),
-        ("assistant", "hello", "small_talk", "en"),
-        ("user", "q2", None, "de"),
-        ("assistant", "boom", "error", "de"),
-        ("user", "q3", None, "de"),
-        ("assistant", "refused", "refusal", "de"),
-        ("user", "q4 without an answer yet", None, "de"),
+        ("user", "q1", None, "en", None),
+        ("assistant", "a1", "answer", "en", None),
+        ("user", "hi", None, "en", None),
+        ("assistant", "hello", "small_talk", "en", None),
+        ("user", "q2", None, "de", None),
+        ("assistant", "boom", "error", "de", None),
+        ("user", "q3", None, "de", "q3 standalone"),
+        ("assistant", "refused", "refusal", "de", None),
+        ("user", "q4 without an answer yet", None, "de", None),
     ]
-    assert _pair(rows) == [Turn("q1", "a1", "en"), Turn("q3", "refused", "de")]
+    assert _pair(rows) == [Turn("q1", "a1", "en"), Turn("q3", "refused", "de", "q3 standalone")]
 
 
 # --- session cookie ---------------------------------------------------------------------------
