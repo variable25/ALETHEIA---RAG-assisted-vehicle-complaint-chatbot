@@ -50,6 +50,7 @@ from aletheia_api.generation.context import PromptSource, number_sources
 from aletheia_api.generation.injection import strip_instructions
 from aletheia_api.generation.language import detect_language
 from aletheia_api.generation.prompts import PromptStore
+from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.rewrite import Rewrite
 from aletheia_api.generation.router import OFF_TOPIC, Route, classify
@@ -213,7 +214,7 @@ def _no_coverage() -> CoverageInfo | None:
 
 
 def _excerpt(text: str) -> str:
-    flat = " ".join(text.split())
+    flat = " ".join(drop_redacted_sentences(text).split())
     return flat if len(flat) <= EXCERPT_CHARS else flat[: EXCERPT_CHARS - 1].rstrip() + "…"
 
 

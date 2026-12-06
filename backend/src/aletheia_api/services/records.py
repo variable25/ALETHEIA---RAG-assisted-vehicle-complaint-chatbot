@@ -25,10 +25,14 @@ from aletheia_api.api.schemas.records import (
     RecordOut,
     Vehicle,
 )
+from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.generation.refusal import coverage_text
 from aletheia_api.repositories.record_repo import CoverageInfo, FilterCount, FilterCounts, RecordDetail
 
 FILTER_TTL_S = 600.0
+# The make menu lists only makes with at least this many records. About 100 of the 154 makes are camper
+# converters, upfitters and parts brands with one to nine records; they stay searchable, just not listed.
+MIN_MAKE_RECORDS = 10
 NHTSA_RECALL_URL = "https://www.nhtsa.gov/recalls?nhtsaId="
 
 
@@ -65,7 +69,7 @@ class RecordsService:
             else None
         )
         return FilterOptions(
-            makes=_options(counts.makes),
+            makes=_options([m for m in counts.makes if m.count >= MIN_MAKE_RECORDS]),
             models=_options(counts.models) if make else None,
             years=_options(counts.years),
             components=_options(counts.components),
@@ -91,7 +95,7 @@ def _options(items: list[FilterCount]) -> list[FilterOption]:
 
 
 def _record_out(detail: RecordDetail) -> RecordOut:
-    fields = detail.fields
+    fields = {k: drop_redacted_sentences(v) if isinstance(v, str) else v for k, v in detail.fields.items()}
     recall = detail.type == "recall"
     return RecordOut(
         id=detail.id,

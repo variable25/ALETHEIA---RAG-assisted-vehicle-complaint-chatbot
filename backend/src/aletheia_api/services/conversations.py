@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from aletheia_api.api.schemas.chat import Citation, SourceCard
 from aletheia_api.api.schemas.conversations import Conversation, ConversationSummary, Message
+from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.repositories.conversation_repo import (
     ConversationDetail,
     ConversationRow,
@@ -46,7 +47,7 @@ class ChunkData(Protocol):
 
 
 def _excerpt(text: str) -> str:
-    flat = " ".join(text.split())
+    flat = " ".join(drop_redacted_sentences(text).split())
     return flat if len(flat) <= EXCERPT_CHARS else flat[: EXCERPT_CHARS - 1].rstrip() + "…"
 
 

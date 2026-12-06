@@ -142,6 +142,7 @@
   "record.notFound": "Dieser Datensatz wurde nicht gefunden.",
   "filter.searchMake": "Marke suchen…",
   "filter.noMatch": "Keine Treffer",
+  "filter.changeMake": "Ändern",
   "admin.nav.eval": "Evaluation",
   "admin.nav.cost": "Kosten",
   "chat.language": "Sprache",

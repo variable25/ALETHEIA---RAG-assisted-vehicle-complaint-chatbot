@@ -142,6 +142,7 @@
   "record.notFound": "This record could not be found.",
   "filter.searchMake": "Search make…",
   "filter.noMatch": "No match",
+  "filter.changeMake": "Change",
   "admin.nav.eval": "Evaluation",
   "admin.nav.cost": "Cost",
   "chat.language": "Language",

@@ -16,6 +16,7 @@ const MAX_LINES = 6;
 function FilterMenu({ filters, onChange }: { filters: Filters; onChange: (f: Filters) => void }) {
   const { t } = useI18n();
   const [options, setOptions] = useState<FilterOptions>({});
+  const [changingMake, setChangingMake] = useState(false);
   useEffect(() => {
     getFilters(filters.make).then(setOptions).catch(() => setOptions({}));
   }, [filters.make]);
@@ -26,23 +27,38 @@ function FilterMenu({ filters, onChange }: { filters: Filters; onChange: (f: Fil
     <div className="space-y-3">
       <div>
         <div className="text-[12px] font-medium text-slate">{t("filter.make")}</div>
-        <Command className="mt-1 border border-line" label={t("filter.make")}>
-          <CommandInput placeholder={t("filter.searchMake")} aria-label={t("filter.make")} />
-          <CommandList>
-            <CommandEmpty className="px-2 py-1 text-[12px] text-muted">{t("filter.noMatch")}</CommandEmpty>
-            {options.makes?.map((o) => (
-              <CommandItem
-                key={o.value}
-                value={o.label}
-                aria-selected={filters.make === o.value}
-                onSelect={() => onChange({ ...filters, make: filters.make === o.value ? undefined : o.value, model: undefined })}
-              >
-                <span className={filters.make === o.value ? "font-semibold text-terracotta" : ""}>{o.label}</span>
-                <span className="text-[11px] text-muted">{o.count}</span>
-              </CommandItem>
-            ))}
-          </CommandList>
-        </Command>
+        {filters.make && !changingMake ? (
+          // A make is chosen: show it in one line instead of the whole list; "Change" opens the list again.
+          <div className="mt-1 flex items-center justify-between rounded-lg border border-line bg-surface px-2 py-1.5 text-[13px]">
+            <span className="font-semibold text-terracotta">
+              {options.makes?.find((o) => o.value === filters.make)?.label ?? filters.make}
+            </span>
+            <button type="button" className="text-[12px] text-terracotta underline" onClick={() => setChangingMake(true)}>
+              {t("filter.changeMake")}
+            </button>
+          </div>
+        ) : (
+          <Command className="mt-1 border border-line" label={t("filter.make")}>
+            <CommandInput placeholder={t("filter.searchMake")} aria-label={t("filter.make")} />
+            <CommandList>
+              <CommandEmpty className="px-2 py-1 text-[12px] text-muted">{t("filter.noMatch")}</CommandEmpty>
+              {options.makes?.map((o) => (
+                <CommandItem
+                  key={o.value}
+                  value={o.label}
+                  aria-selected={filters.make === o.value}
+                  onSelect={() => {
+                    setChangingMake(false);
+                    onChange({ ...filters, make: filters.make === o.value ? undefined : o.value, model: undefined });
+                  }}
+                >
+                  <span className={filters.make === o.value ? "font-semibold text-terracotta" : ""}>{o.label}</span>
+                  <span className="text-[11px] text-muted">{o.count}</span>
+                </CommandItem>
+              ))}
+            </CommandList>
+          </Command>
+        )}
       </div>
       <label className="block text-[12px] font-medium text-slate">
         {t("filter.model")}

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from aletheia_model import Message
 
+from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.repositories.record_repo import RecordInfo
 from aletheia_api.retrieval.models import ScoredChunk
 
@@ -59,7 +60,7 @@ def render_source(source: PromptSource) -> str:
         "date": info.date.isoformat() if info.date else "",  # when the record was reported, not a model year
     }
     head = " ".join(f'{k}="{_attr(v)}"' for k, v in attrs.items())
-    return f"<source {head}>\n{defuse(source.chunk.text.strip())}\n</source>"
+    return f"<source {head}>\n{defuse(drop_redacted_sentences(source.chunk.text).strip())}\n</source>"
 
 
 def build_messages(
