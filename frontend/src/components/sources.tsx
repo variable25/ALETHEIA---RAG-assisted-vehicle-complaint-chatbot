@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, ExternalLink, Search, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { getRecord } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { RecordView as RecordData, SourceCard as Card, SourcesEvent } from "@/lib/types";
@@ -85,15 +85,17 @@ export function SourceCardView({
   );
 }
 
-function highlight(text: string, offsets: [number, number] | undefined) {
-  if (!offsets || offsets[1] <= offsets[0] || offsets[1] > text.length) return { before: text, mark: "", after: "" };
-  return { before: text.slice(0, offsets[0]), mark: text.slice(offsets[0], offsets[1]), after: text.slice(offsets[1]) };
+/** The cited passage of the record text, without sentences whose phone number or e-mail was removed. */
+function citedPassage(text: string, offsets: [number, number] | undefined): string {
+  if (!offsets || offsets[1] <= offsets[0] || offsets[1] > text.length) return "";
+  const passage = text.slice(offsets[0], offsets[1]);
+  return passage.replace(/[^.!?\n]*\[removed\][^.!?\n]*[.!?]?/g, "").replace(/[ \t]{2,}/g, " ").trim();
 }
 
 export function RecordBody({ record, offsets, citedN }: { record: RecordData; offsets?: [number, number]; citedN?: number }) {
   const { t, language } = useI18n();
   const markRef = useRef<HTMLElement>(null);
-  const { before, mark, after } = highlight(record.body_text, offsets);
+  const mark = citedPassage(record.body_text, offsets);
   // the highlighted passage scrolls into view when the record opens (design-spec 3.4)
   useEffect(() => {
     markRef.current?.scrollIntoView?.({ block: "center" });
@@ -122,21 +124,12 @@ export function RecordBody({ record, offsets, citedN }: { record: RecordData; of
           </div>
         ))}
       </dl>
-      {record.recall?.defect_summary && <Section title={t("sources.defect")} text={record.recall.defect_summary} />}
-      {record.recall?.consequence && <Section title={t("sources.consequence")} text={record.recall.consequence} />}
-      {record.recall?.remedy && <Section title={t("sources.remedy")} text={record.recall.remedy} />}
-      {record.complaint?.narrative && <Section title={t("record.narrative")} text={record.complaint.narrative} />}
-      {mark && (
-        <div>
-          <div className="overline mb-1">{t("sources.passage")}</div>
-          <p className="whitespace-pre-wrap border-l-[3px] border-terracotta bg-terracotta-tint p-3 text-[13px] leading-[19px]">
-            <span className="text-slate">{before.slice(-80)}</span>
-            <mark ref={markRef} className="bg-transparent font-semibold text-ink">{mark}</mark>
-            <span className="text-slate">{after.slice(0, 80)}</span>
-          </p>
-          {citedN !== undefined && <p className="mt-1 text-[12px] text-terracotta">{t("sources.citedAs", { n: citedN })}</p>}
-        </div>
-      )}
+      {citedN !== undefined && <p className="text-[12px] text-terracotta">{t("sources.citedAs", { n: citedN })}</p>}
+      {/* The cited passage is highlighted where it stands in the text, not repeated in a block of its own. */}
+      {record.recall?.defect_summary && <Section title={t("sources.defect")} text={record.recall.defect_summary} mark={mark} markRef={markRef} />}
+      {record.recall?.consequence && <Section title={t("sources.consequence")} text={record.recall.consequence} mark={mark} markRef={markRef} />}
+      {record.recall?.remedy && <Section title={t("sources.remedy")} text={record.recall.remedy} mark={mark} markRef={markRef} />}
+      {record.complaint?.narrative && <Section title={t("record.narrative")} text={record.complaint.narrative} mark={mark} markRef={markRef} />}
       <p className="text-[12px] text-muted">
         {t("sources.provenance", {
           file: record.provenance.source_file ?? "NHTSA",
@@ -152,11 +145,23 @@ export function RecordBody({ record, offsets, citedN }: { record: RecordData; of
   );
 }
 
-function Section({ title, text }: { title: string; text: string }) {
+function Section({ title, text, mark, markRef }: { title: string; text: string; mark?: string; markRef?: RefObject<HTMLElement | null> }) {
+  // Highlight only a part of the section: a passage that is the whole record (a recall) is not marked.
+  const at = mark && mark.length < text.length ? text.indexOf(mark) : -1;
   return (
     <section>
       <div className="overline mb-1">{title}</div>
-      <p className="whitespace-pre-wrap text-[13px] leading-[19px]">{text}</p>
+      <p className="whitespace-pre-wrap text-[13px] leading-[19px]">
+        {at < 0 || !mark ? (
+          text
+        ) : (
+          <>
+            {text.slice(0, at)}
+            <mark ref={markRef} className="rounded-sm bg-terracotta-tint px-0.5 font-semibold text-ink">{mark}</mark>
+            {text.slice(at + mark.length)}
+          </>
+        )}
+      </p>
     </section>
   );
 }

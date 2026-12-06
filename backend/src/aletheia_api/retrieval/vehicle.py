@@ -33,6 +33,24 @@ def _normalise(text: str) -> str:
     return re.sub(r"[^A-Z0-9.]+", " ", text.upper()).strip()
 
 
+# Short names people use for a make ("VW ID.4", "Chevy Bolt", "Mercedes GLE"), written out the way the
+# database spells the make. Applied to normalised text, so every name is upper case and space separated.
+_MAKE_ALIASES = (
+    (re.compile(r"(?<= )VW(?= )"), "VOLKSWAGEN"),
+    (re.compile(r"(?<= )CHEVY(?= )"), "CHEVROLET"),
+    (re.compile(r"(?<= )MERCEDES(?= )(?! BENZ | MAYBACH )"), "MERCEDES BENZ"),
+    (re.compile(r"(?<= )(?<!LAND )RANGE ROVER(?= )"), "LAND ROVER RANGE ROVER"),
+)
+
+
+def _padded(texts: tuple[str, ...]) -> str:
+    """The texts normalised, short make names written out, with a space at both ends for whole-word search."""
+    padded = " " + " ".join(_normalise(t) for t in texts) + " "
+    for pattern, name in _MAKE_ALIASES:
+        padded = pattern.sub(name, padded)
+    return padded
+
+
 _COMPLAINT_INTENT = re.compile(r"complain|beschwerde", re.IGNORECASE)
 
 
@@ -84,9 +102,14 @@ class VehicleCatalog:
 
         For questions like "all Mercedes-Benz recalls in 2021" that name no model.
         """
-        padded = " " + " ".join(_normalise(t) for t in texts) + " "
+        padded = _padded(texts)
         found = [n for n in self._makes if f" {n} " in padded]
         return self._makes[max(found, key=len)] if found else None
+
+    def find_makes(self, *texts: str) -> set[str]:
+        """Every make named in the texts as whole words (an empty set when none)."""
+        padded = _padded(texts)
+        return {make for n, make in self._makes.items() if f" {n} " in padded}
 
     def find(self, *texts: str) -> VehicleMention | None:
         """The vehicle named in the texts, or ``None``.
@@ -95,7 +118,7 @@ class VehicleCatalog:
         whole words. The year is the first 2019-2025 number in the texts. When several makes match
         (a question that compares two), the make with the longest matching model wins.
         """
-        padded = " " + " ".join(_normalise(t) for t in texts) + " "
+        padded = _padded(texts)
         best: tuple[int, str, str] | None = None
         for norm_make, make in self._makes.items():
             if f" {norm_make} " not in padded:

@@ -227,7 +227,12 @@ class ChunkRepository:
         params = {"make": make, "model": model, "year_from": year_from, "year_to": year_to, "kind": kind}
         with translate_db_errors("count_selection"), self._connect() as conn:
             row = conn.execute(_COUNT_SELECTION, params).fetchone()
-        return (int(row[0]), row[1] or None, (row[2] or None) if model else None) if row else (0, None, None)
+        if not row:
+            return (0, None, None)
+        # Display names only for what was asked: without a make, min() would name a random make ("Acura").
+        make_display = (row[1] or None) if make else None
+        model_display = (row[2] or None) if model else None
+        return (int(row[0]), make_display, model_display)
 
     def vehicle_pairs(self) -> list[tuple[str, str]]:
         """Every distinct (make, model) in the database (about 1,300), for ``VehicleCatalog``."""

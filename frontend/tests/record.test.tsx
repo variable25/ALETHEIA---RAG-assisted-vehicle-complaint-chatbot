@@ -19,10 +19,21 @@ afterEach(cleanup);
 
 describe("FR-UI-05 record view", () => {
   it("FR_UI_05 highlights the cited passage and says which citation it is", () => {
-    render(<RecordBody record={record} offsets={[12, 49]} citedN={1} />);
+    // The passage is marked where it stands in the remedy text, not repeated in a separate block.
+    const withRemedy = { ...record, recall: { ...record.recall, remedy: record.body_text } };
+    render(<RecordBody record={withRemedy} offsets={[12, 49]} citedN={1} />);
     expect(screen.getByText("The seat belt may not latch properly.")).toBeInTheDocument();
     expect(screen.getByText("The seat belt may not latch properly.").tagName).toBe("MARK");
     expect(screen.getByText("Cited as [1] in the answer")).toBeInTheDocument();
+  });
+
+  it("FR_UI_05 has no separate cited-passage block and drops sentences with a removed contact", () => {
+    const text = "Dealers fix it. Owners may call Ford at [removed]. Free of charge.";
+    const withContact = { ...record, body_text: text, recall: { ...record.recall, remedy: "Dealers fix it. Free of charge." } };
+    render(<RecordBody record={withContact} offsets={[0, text.length]} citedN={2} />);
+    expect(screen.queryByText("CITED PASSAGE")).toBeNull();
+    expect(screen.queryByText(/\[removed\]/)).toBeNull();
+    expect(screen.getByText("Cited as [2] in the answer")).toBeInTheDocument();
   });
 
   it("FR_UI_05 shows provenance and a link to nhtsa.gov", () => {

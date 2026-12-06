@@ -93,7 +93,8 @@ def introduces_new_terms(
         return True
     if catalog is not None:
         vehicles = catalog() if callable(catalog) else catalog
-        new_make = vehicles.find_make(rewrite)
-        if new_make is not None and new_make != vehicles.find_make(known):
+        # Every make of the conversation counts, not only the longest name: an answer that mentions
+        # "Mercedes-Maybach" must not block a rewrite that says "Mercedes-Benz" (manual test, Dec 2026).
+        if vehicles.find_makes(rewrite) - vehicles.find_makes(known):
             return True
     return False
