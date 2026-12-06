@@ -65,7 +65,7 @@ POSTGRES_PASSWORD=<random>
 ALETHEIA_API_DB_PASSWORD=<random>
 ALETHEIA_INGEST_DB_PASSWORD=<random>
 
-ACTIVE_CONFIG=hybrid.v2
+ACTIVE_CONFIG=hybrid.v3
 MISTRAL_API_KEY=<your key>
 MISTRAL_CHAT_MODEL=mistral-small-latest
 DAILY_SPEND_CAP_EUR=1.00
@@ -118,7 +118,7 @@ volume; later starts reuse it. When the log shows `retention_done`, the API is r
    - "Hi" gets the template reply.
    - "Give me all Mercedes-Benz recalls for model year 2021" gets a cited answer ending in "Showing … of 92".
    - "Magst du Fußball?" gets the out-of-scope reply.
-3. `/login` → admin. **Configs** shows `hybrid v2` as active.
+3. `/login` → admin. **Configs** shows `hybrid v3` as active.
 4. After a few questions, the Mistral console shows cents.
 
 ## Sleep and wake

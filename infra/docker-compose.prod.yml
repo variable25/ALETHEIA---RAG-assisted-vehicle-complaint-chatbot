@@ -32,7 +32,7 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       LLM_PROVIDER: mistral
-      ACTIVE_CONFIG: ${ACTIVE_CONFIG:-hybrid.v2}
+      ACTIVE_CONFIG: ${ACTIVE_CONFIG:-hybrid.v3}
       EMBEDDING_DEVICE: cpu
       TRUST_FORWARDED_FOR: "true"
       SESSION_COOKIE_SECURE: "true"
