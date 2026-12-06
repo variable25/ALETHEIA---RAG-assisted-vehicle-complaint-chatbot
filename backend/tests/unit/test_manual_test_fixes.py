@@ -55,7 +55,7 @@ def test_FR_RET_05_the_same_make_under_a_short_name_is_not_new() -> None:
 
 def test_FR_GEN_06_the_note_names_no_make_when_the_question_names_none() -> None:
     text = selection_text("en", 3, 800, Selection(None, None, 2023, 2023, "recall"), "")
-    assert text.startswith("Showing 3 of 800 matching recalls for model year 2023.")
+    assert text.startswith("This answer cites 3 of the 800 recalls in the data for model year 2023.")
 
 
 def test_NFR_PRIV_03_sentences_with_a_removed_contact_are_dropped() -> None:

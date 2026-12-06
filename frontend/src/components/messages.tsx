@@ -224,7 +224,7 @@ export function AssistantMessage({
                 <div className="text-[13px] text-slate">{t("refusal.instead")}</div>
                 <div className="flex flex-wrap gap-2">
                   {suggestions.map((s) => (
-                    <Button key={s} variant="outline" size="pill" onClick={() => onAsk(s)}>
+                    <Button key={s} variant="outline" size="pill" className="h-auto max-w-full whitespace-normal text-left" onClick={() => onAsk(s)}>
                       {s}
                     </Button>
                   ))}

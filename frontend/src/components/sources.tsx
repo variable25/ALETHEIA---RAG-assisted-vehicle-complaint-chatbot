@@ -246,7 +246,7 @@ export function SourcesPanel({
           {none?.suggestions && none.suggestions.length > 0 && onAsk && (
             <div className="mt-3 flex flex-wrap gap-2">
               {none.suggestions.map((s) => (
-                <Button key={s} variant="outline" size="pill" onClick={() => onAsk(s)}>
+                <Button key={s} variant="outline" size="pill" className="h-auto max-w-full whitespace-normal text-left" onClick={() => onAsk(s)}>
                   {s}
                 </Button>
               ))}

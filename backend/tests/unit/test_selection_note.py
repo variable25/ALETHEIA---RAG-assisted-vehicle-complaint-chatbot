@@ -58,15 +58,15 @@ def test_FR_GEN_06_no_make_and_no_year_means_nothing_to_count() -> None:
 def test_FR_GEN_06_english_note_is_a_template_sentence() -> None:
     sel = Selection("MERCEDES-BENZ", None, 2021, 2021, "recall")
     assert selection_text("en", 3, 93, sel, "Mercedes-Benz") == (
-        "Showing 3 of 93 matching recalls for Mercedes-Benz model year 2021. "
-        "Narrow down by model or component for more."
+        "This answer cites 3 of the 93 recalls in the data for Mercedes-Benz model year 2021. "
+        "Add a model or component to narrow it down."
     )
 
 
 def test_FR_GEN_06_german_note_is_a_template_sentence() -> None:
     sel = Selection("MERCEDES-BENZ", None, 2021, 2021, "recall")
     assert selection_text("de", 3, 93, sel, "Mercedes-Benz") == (
-        "Gezeigt werden 3 von 93 passenden Rückrufen für Mercedes-Benz Modelljahr 2021. "
+        "Diese Antwort nennt 3 der 93 erfassten Rückrufe für Mercedes-Benz Modelljahr 2021. "
         "Mit Modell oder Komponente lässt sich die Auswahl eingrenzen."
     )
 
@@ -74,7 +74,7 @@ def test_FR_GEN_06_german_note_is_a_template_sentence() -> None:
 def test_FR_GEN_06_year_ranges_models_and_both_kinds_are_worded() -> None:
     sel = Selection("FORD", "F-150", 2020, 2022, None)
     text = selection_text("en", 2, 40, sel, "Ford")
-    assert f"matching records for Ford F-150 model years 2020{DASH}2022." in text
+    assert f"records in the data for Ford F-150 model years 2020{DASH}2022." in text
     assert f"Modelljahre 2020{DASH}2022" in selection_text("de", 2, 40, sel, "Ford")
     assert "model year 2021 or later" in selection_text(
         "en", 1, 5, Selection(None, None, 2021, None, None), ""
@@ -114,15 +114,15 @@ async def test_FR_GEN_06_note_is_added_when_more_records_match_than_the_answer_c
     counter = Counter(93)
     text = await note(counter, ["recall:21V354000", "recall:22V680000", "recall:21V354000"])
     assert text == (
-        "Showing 2 of 93 matching recalls for Mercedes-Benz model year 2021. "
-        "Narrow down by model or component for more."
+        "This answer cites 2 of the 93 recalls in the data for Mercedes-Benz model year 2021. "
+        "Add a model or component to narrow it down."
     )
     assert counter.calls == [("MERCEDES-BENZ", None, 2021, 2021, "recall")]
 
 
 async def test_FR_GEN_06_note_is_in_the_answer_language() -> None:
     text = await note(Counter(93), ["recall:21V354000"], "de", "Alle Rückrufe von Mercedes Benz 2021")
-    assert text is not None and text.startswith("Gezeigt werden 1 von 93 passenden Rückrufen")
+    assert text is not None and text.startswith("Diese Antwort nennt 1 der 93 erfassten Rückrufe")
 
 
 async def test_FR_GEN_06_no_note_when_the_answer_cites_every_matching_record() -> None:
@@ -135,7 +135,7 @@ async def test_FR_GEN_06_no_note_when_no_record_of_the_asked_kind_is_cited() -> 
 
 async def test_FR_GEN_06_only_cited_records_of_the_asked_kind_are_counted_as_shown() -> None:
     text = await note(Counter(10), ["recall:A", "complaint:1", "complaint:2"])
-    assert text is not None and text.startswith("Showing 1 of 10 matching recalls")
+    assert text is not None and text.startswith("This answer cites 1 of the 10 recalls")
 
 
 async def test_FR_GEN_06_no_count_without_a_make_or_a_year() -> None:
