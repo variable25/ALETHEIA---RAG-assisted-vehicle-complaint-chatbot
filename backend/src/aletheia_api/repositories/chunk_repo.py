@@ -21,7 +21,7 @@ import math
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from typing import Any
+from typing import Any, NamedTuple
 
 import psycopg
 from psycopg import sql
@@ -67,6 +67,26 @@ WHERE (%(make)s::text IS NULL OR make = %(make)s::text)
   AND (%(model)s::text IS NULL OR model = %(model)s::text)
   AND model_year BETWEEN coalesce(%(year_from)s::int, 1950) AND coalesce(%(year_to)s::int, 2100)
   AND (%(kind)s::text IS NULL OR record_id LIKE %(kind)s::text || ':%%')"""
+)
+
+# "How many" questions: campaigns or complaints and the vehicles the recall reports name as potentially
+# affected. ``date_from``/``date_to`` count by the year a recall was reported or a complaint filed.
+_COUNT_FACTS = sql.SQL(
+    """WITH matched AS (
+  SELECT DISTINCT record_id FROM record_vehicles
+  WHERE (%(make)s::text IS NULL OR make = %(make)s::text)
+    AND (%(model)s::text IS NULL OR model = %(model)s::text)
+    AND model_year BETWEEN coalesce(%(year_from)s::int, 1950) AND coalesce(%(year_to)s::int, 2100)
+)
+SELECT count(*) FILTER (WHERE r.type = 'recall'),
+       count(*) FILTER (WHERE r.type = 'complaint'),
+       coalesce(sum(r.potentially_affected) FILTER (WHERE r.type = 'recall'), 0),
+       (SELECT min(make_display) FROM record_vehicles WHERE make = %(make)s::text),
+       (SELECT min(model_display) FROM record_vehicles
+        WHERE make = %(make)s::text AND model = %(model)s::text)
+FROM matched m JOIN records r ON r.id = m.record_id
+WHERE (%(date_from)s::int IS NULL OR extract(year FROM coalesce(r.report_date, r.complaint_date))
+       BETWEEN %(date_from)s::int AND %(date_to)s::int)"""
 )
 
 _EXISTS_FILTERED = sql.SQL("WITH {allowed} SELECT EXISTS (SELECT 1 FROM allowed)")
@@ -179,6 +199,16 @@ def translate_db_errors(operation: str) -> Iterator[None]:
         raise RetrievalError(f"{operation} failed ({type(exc).__name__})") from exc
 
 
+class CountFacts(NamedTuple):
+    """The numbers for a "how many" question."""
+
+    recalls: int
+    complaints: int
+    affected: int  # potentially affected vehicles named in the matching recall reports
+    make_display: str | None
+    model_display: str | None
+
+
 class ChunkRepository:
     """Read-only queries over records, chunks and embeddings.
 
@@ -233,6 +263,30 @@ class ChunkRepository:
         make_display = (row[1] or None) if make else None
         model_display = (row[2] or None) if model else None
         return (int(row[0]), make_display, model_display)
+
+    def count_facts(
+        self,
+        make: str | None,
+        model: str | None,
+        year_from: int | None,
+        year_to: int | None,
+        date_from: int | None,
+        date_to: int | None,
+    ) -> CountFacts:
+        """Recalls, complaints and potentially affected vehicles for a "how many" question (one query)."""
+        params = {
+            "make": make,
+            "model": model,
+            "year_from": year_from,
+            "year_to": year_to,
+            "date_from": date_from,
+            "date_to": date_to if date_to is not None else date_from,
+        }
+        with translate_db_errors("count_facts"), self._connect() as conn:
+            row = conn.execute(_COUNT_FACTS, params).fetchone()
+        if not row:
+            return CountFacts(0, 0, 0, None, None)
+        return CountFacts(int(row[0]), int(row[1]), int(row[2]), row[3] or None, row[4] or None)
 
     def vehicle_pairs(self) -> list[tuple[str, str]]:
         """Every distinct (make, model) in the database (about 1,300), for ``VehicleCatalog``."""

@@ -25,6 +25,7 @@ from aletheia_api.generation.translate import Translation
 from aletheia_api.platform.pipeline_config import PipelineConfig
 from aletheia_api.platform.rate_limit import Limited
 from aletheia_api.platform.settings import Settings
+from aletheia_api.repositories.chunk_repo import CountFacts
 from aletheia_api.repositories.conversation_repo import StoredMessage, Turn
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
@@ -1689,3 +1690,79 @@ async def test_FR_RET_05_a_rewrite_that_keeps_the_old_year_is_replaced_by_the_me
     events = await run_in(rig, conversation_id=str(EXISTING), question="and 2023?")
     assert rig.retriever.calls[0][0] == "and 2023? (Honda, recalls)"
     assert data(events, "meta")["rewritten_question"] == "and 2023? (Honda, recalls)"
+
+
+# --- question first: filter override, refusal reasons, counts ------------------------------------
+
+
+def bmw_catalog() -> Any:
+    from aletheia_api.retrieval.vehicle import VehicleCatalog
+
+    return VehicleCatalog([("BMW", "X3"), ("BMW", "330I"), ("TESLA", "MODEL 3")])
+
+
+def question_first(rig: Rig, facts: Any = None) -> Rig:
+    rig.service._vehicles = bmw_catalog  # pyright: ignore[reportPrivateUsage]
+    if facts is not None:
+        rig.service._count_facts = lambda query: facts  # pyright: ignore[reportPrivateUsage]
+    return rig
+
+
+X3_CHIPS = {"make": "BMW", "model": "X3", "year_from": 2021, "year_to": 2022}
+
+
+async def test_FR_RET_01_a_year_in_the_question_wins_over_the_chip_for_that_question_only() -> None:
+    conversations = FakeConversations()
+    rig = question_first(conversational(conversations))
+    events = await rig.run(question="Any recalls in 2023?", filters=X3_CHIPS)
+    searched = rig.retriever.calls[0][1]
+    assert (searched.year_from, searched.year_to, searched.model) == (2023, 2023, "X3")
+    assert delivered_text(events).endswith(
+        "Searched model year 2023 instead of your filter (model years 2021-2022), for this question only."
+    )
+    assert data(events, "meta")["filters"]["year_from"] == 2023
+    user = conversations.saved[0][0]
+    assert user.filters == X3_CHIPS  # the chips stay as the user set them
+
+
+async def test_FR_GEN_04_a_refusal_with_chips_says_only_the_filter_was_searched() -> None:
+    rig = question_first(refusing())
+    events = await rig.run(question="Any seat problems?", filters=X3_CHIPS)
+    text = delivered_text(events)
+    assert "Only records within your filter (BMW X3, model years 2021-2022) were searched." in text
+    assert data(events, "done")["answer_type"] == "refusal"
+
+
+async def test_FR_GEN_04_a_refusal_after_an_override_carries_the_note() -> None:
+    rig = question_first(refusing())
+    events = await rig.run(question="Any recalls in 2023?", filters=X3_CHIPS)
+    text = delivered_text(events)
+    assert "Only records within your filter" not in text
+    assert "Searched model year 2023 instead of your filter" in text
+
+
+async def test_FR_GEN_04_a_year_outside_the_data_is_named_in_the_refusal() -> None:
+    events = await question_first(refusing()).run(question="BMW recalls for 2018?")
+    assert "2018 is outside the data, which covers model years 2019 to 2025." in delivered_text(events)
+
+
+async def test_FR_GEN_06_how_many_states_the_database_count_first_then_the_cited_answer() -> None:
+    facts = CountFacts(41, 0, 123456, "BMW", None)
+    rig = question_first(Rig(), facts)
+    events = await rig.run(question="how many bmws were recalled in the year 2022")
+    tokens = [e.data.text for e in events if e.event == "token"]  # type: ignore[attr-defined]
+    assert tokens[0].startswith(
+        "Counted in the data: 41 recalls for BMW, reported in 2022; those recalls list 123,456"
+    )
+    assert data(events, "done")["answer_type"] == "answer"
+    assert data(events, "done")["citations"]
+    assert "do not state how many there are" in rig.generator.calls[0]["question"]
+
+
+async def test_FR_GEN_06_a_count_with_no_relevant_examples_is_still_an_answer() -> None:
+    rig = question_first(refusing(), CountFacts(41, 0, 0, "BMW", None))
+    events = await rig.run(question="how many BMW recalls for 2022?")
+    done = data(events, "done")
+    assert done["answer_type"] == "answer" and done["citations"] == []
+    assert delivered_text(events).startswith("Counted in the data: 41 recalls for BMW, model year 2022.")
+    assert rig.generator.calls == []

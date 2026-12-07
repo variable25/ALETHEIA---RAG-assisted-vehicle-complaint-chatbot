@@ -47,14 +47,16 @@ from aletheia_api.api.schemas.chat import (
 from aletheia_api.generation.answer import Finished, TextDelta
 from aletheia_api.generation.citations import find_markers
 from aletheia_api.generation.context import PromptSource, number_sources
+from aletheia_api.generation.count import CountQuery, count_query, count_text
 from aletheia_api.generation.injection import strip_instructions
 from aletheia_api.generation.language import detect_language
-from aletheia_api.generation.memory import complete, usable
+from aletheia_api.generation.memory import complete, topic_of, usable
 from aletheia_api.generation.prompts import PromptStore
 from aletheia_api.generation.redacted import drop_redacted_sentences
 from aletheia_api.generation.refusal import refusal_text, suggestions
 from aletheia_api.generation.rewrite import Rewrite, judges_topic
 from aletheia_api.generation.router import OFF_TOPIC, Route, classify
+from aletheia_api.generation.scope import Override, override_note, question_filters, refusal_reasons
 from aletheia_api.generation.selection import SelectionNote
 from aletheia_api.generation.small_talk import small_talk_reply
 from aletheia_api.generation.topic import is_off_topic
@@ -66,6 +68,7 @@ from aletheia_api.generation.validation import (
     strip_no_answer_marker,
 )
 from aletheia_api.platform.pipeline_config import PipelineConfig
+from aletheia_api.repositories.chunk_repo import CountFacts
 from aletheia_api.repositories.conversation_repo import StoredMessage, Turn
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import (
@@ -186,6 +189,16 @@ class _Outcome:
     insufficient: bool = False  # the model said the sources do not answer the question
 
 
+@dataclass(frozen=True, slots=True)
+class _Extras:
+    """What the answer or refusal adds around the searched question: a count, notes and reasons."""
+
+    asked: str = ""  # the message as typed (without injected instructions)
+    count: CountQuery | None = None  # "how many" questions: counted in the database
+    note: str | None = None  # "Searched ... instead of your filter ..." (the question won over a chip)
+    overridden: bool = False
+
+
 def _add(flags: list[Flag], flag: Flag) -> None:
     if flag not in flags:
         flags.append(flag)
@@ -193,6 +206,14 @@ def _add(flags: list[Flag], flag: Flag) -> None:
 
 # Between the answer and the selection note (FR-GEN-06).
 PARAGRAPH = "\n\n"
+
+# Added to a "how many" question for the model: the database count is already shown above the answer.
+_EXAMPLES_ONLY: dict[Language, str] = {
+    "en": " (The total is already counted from the database. Describe the matching sources as examples; "
+    "do not state how many there are.)",
+    "de": " (Die Gesamtzahl ist bereits aus der Datenbank gezählt. Beschreibe die passenden Quellen als "
+    "Beispiele; nenne keine Anzahl.)",
+}
 
 
 # "No search was made" (off-topic message): the refusal needs a ranking result to report.
@@ -254,6 +275,7 @@ class ChatService:
         spend: SpendControl | None = None,
         selection: SelectionNote | None = None,
         vehicles: Callable[[], VehicleCatalog] | None = None,
+        count_facts: Callable[[CountQuery], CountFacts] | None = None,
     ) -> None:
         self._retriever = retriever
         self._ranker = ranker
@@ -269,6 +291,7 @@ class ChatService:
         self._spend = spend
         self._selection = selection
         self._vehicles = vehicles
+        self._count_facts = count_facts
 
     async def ensure_conversation(self, conversation_id: uuid.UUID, session_id: str) -> bool:
         """True when the conversation may be used by this session (or nothing is stored at all)."""
@@ -320,13 +343,18 @@ class ChatService:
         standalone = asked
         rewritten: str | None = None
         early_error: SseEvent | None = None
+        override = Override(filters)
+        catalog = await self._catalog() if route.kind == "question" else None
         if route.kind == "question":
+            # The question wins over the filter chips, for this question only: "recalls in 2023?" with the
+            # chip 2021-2022 searches 2023 and says so. The chips (and the stored filters) stay.
+            override = question_filters(filters, topic_of(asked, catalog))
             try:
                 # NFR-SEC-08: once the day's cap is reached, no question costs anything more.
                 if self._spend is not None and await asyncio.to_thread(self._spend.exhausted):
                     raise SpendCapReachedError
                 # UC-02 4a: filters that match nothing end here, before any LLM call (the rewrite included).
-                await self._retriever.ensure_matching_records(filters)
+                await self._retriever.ensure_matching_records(override.filters)
                 if history and self._rewriter is not None:
                     rewrite = await self._rewriter.rewrite(
                         history, asked, cfg.prompt_versions.get("rewrite", "v1")
@@ -339,8 +367,13 @@ class ChatService:
                     else:
                         # Conversation memory: what the rewrite (or, when it failed, the message) misses of
                         # the conversation's vehicle, years and kind is added in brackets.
-                        standalone = await self._remember(
-                            rewrite.text if rewrite is not None else None, asked, history, language
+                        standalone = self._remember(
+                            rewrite.text if rewrite is not None else None,
+                            asked,
+                            history,
+                            language,
+                            catalog,
+                            override.filters,
                         )
                         if rewrite is not None or standalone != asked:
                             rewritten = standalone
@@ -368,13 +401,25 @@ class ChatService:
                 trace_id=trace_id,
                 answer_language=language,
                 rewritten_question=rewritten,
-                filters=request.filters,
+                filters=override.filters if override.searched is not None else request.filters,
             ),
+        )
+        extras = _Extras(
+            asked=asked,
+            count=(
+                count_query(asked, standalone, override.filters, catalog)
+                if route.kind == "question"
+                else None
+            ),
+            note=override_note(override, language),
+            overridden=override.searched is not None,
         )
 
         text_parts: list[str] = []
         finished = False
-        events = self._events(route, early_error, standalone, filters, language, cfg, usage, trace_id)
+        events = self._events(
+            route, early_error, standalone, override.filters, language, cfg, usage, trace_id, extras
+        )
         try:
             async with aclosing(events) as stream:
                 async for event in stream:
@@ -430,7 +475,9 @@ class ChatService:
         cfg: PipelineConfig,
         usage: _Usage,
         trace_id: str,
+        extras: _Extras | None = None,
     ) -> AsyncGenerator[SseEvent, None]:
+        extras = extras or _Extras()
         if route.kind == "off_topic":
             async for event in self._refusal(filters, language, _NO_SEARCH, [], []):
                 yield event
@@ -445,7 +492,7 @@ class ChatService:
             yield early_error
             return
         try:
-            async with aclosing(self._answer(question, filters, language, cfg, usage)) as events:
+            async with aclosing(self._answer(question, filters, language, cfg, usage, extras)) as events:
                 async for event in events:
                     yield event
         except (asyncio.CancelledError, GeneratorExit):
@@ -460,30 +507,46 @@ class ChatService:
         except Exception:  # an unknown prompt version: the rewriter will fail too, the rules decide
             return False
 
-    async def _remember(
-        self, rewrite: str | None, asked: str, history: list[Turn], language: Language
+    @staticmethod
+    def _remember(
+        rewrite: str | None,
+        asked: str,
+        history: list[Turn],
+        language: Language,
+        catalog: VehicleCatalog | None,
+        filters: Filters,
     ) -> str:
         """The question to search: the rewrite (or, if it failed or contradicts the conversation, the
         message as typed), with what it misses of the conversation's topic added in brackets."""
-        catalog: VehicleCatalog | None = None
-        if self._vehicles is not None:
-            try:
-                catalog = await asyncio.to_thread(self._vehicles)
-            except Exception:  # without the catalog only years and recall/complaint are remembered
-                logger.warning("vehicle_catalog_unavailable")
-        if rewrite is not None and not usable(rewrite, asked, history, catalog):
+        if rewrite is not None and not usable(rewrite, asked, history, catalog, filters):
             logger.warning("rewrite_inconsistent")
             rewrite = None
-        return complete(rewrite if rewrite is not None else asked, asked, history, catalog, language)
+        question = rewrite if rewrite is not None else asked
+        return complete(question, asked, history, catalog, language, filters)
+
+    async def _catalog(self) -> VehicleCatalog | None:
+        """The makes and models of the database; ``None`` when unavailable (the word rules still work)."""
+        if self._vehicles is None:
+            return None
+        try:
+            return await asyncio.to_thread(self._vehicles)
+        except Exception:
+            logger.warning("vehicle_catalog_unavailable")
+            return None
 
     async def _is_off_topic(self, text: str, has_history: bool) -> bool:
-        catalog: VehicleCatalog | None = None
-        if self._vehicles is not None:
-            try:
-                catalog = await asyncio.to_thread(self._vehicles)
-            except Exception:  # without the makes the word rules still work
-                logger.warning("vehicle_catalog_unavailable")
-        return is_off_topic(text, has_history, catalog)
+        return is_off_topic(text, has_history, await self._catalog())
+
+    async def _count(self, query: CountQuery | None, language: Language) -> str | None:
+        """The "Counted in the data: ..." sentence for a "how many" question, or ``None``."""
+        if query is None or self._count_facts is None:
+            return None
+        try:
+            facts = await asyncio.to_thread(self._count_facts, query)
+        except Exception:  # the count is an extra, never a reason to lose the answer
+            logger.warning("count_failed")
+            return None
+        return count_text(query, facts, language)
 
     def _map_error(self, exc: Exception, trace_id: str) -> SseEvent:
         if isinstance(exc, SpendCapReachedError):
@@ -555,8 +618,19 @@ class ChatService:
         return SseEvent("error", ErrorEvent(code=code, message=ERROR_MESSAGES[code], trace_id=trace_id))
 
     async def _answer(
-        self, question: str, filters: Filters, language: Language, cfg: PipelineConfig, usage: _Usage
+        self,
+        question: str,
+        filters: Filters,
+        language: Language,
+        cfg: PipelineConfig,
+        usage: _Usage,
+        extras: _Extras | None = None,
     ) -> AsyncGenerator[SseEvent, None]:
+        extras = extras or _Extras()
+        # "How many ...?": the count from the database goes first; the cited examples follow.
+        counted = await self._count(extras.count, language)
+        if counted:
+            yield SseEvent("token", TokenEvent(text=f"{counted}{PARAGRAPH}"))
         q_en: str | None = None
         if language == "de" and self._translator is not None:
             # FR-LANG-03: the full-text index is English; the vector search keeps the German question.
@@ -572,14 +646,14 @@ class ChatService:
         flags: list[Flag] = ["rerank_fallback"] if ranked.rerank_fallback else []
 
         if ranked.refuse:
-            async for event in self._refusal(filters, language, ranked, flags, candidates):
+            async for event in self._not_found(filters, language, ranked, flags, candidates, extras, counted):
                 yield event
             return
 
         infos = await asyncio.to_thread(self._records.get_infos, [c.record_id for c in ranked.chunks])
         sources = number_sources(ranked.chunks, infos)
         if not sources:  # the records vanished between the search and the lookup (an ingestion ran)
-            async for event in self._refusal(filters, language, ranked, flags, candidates):
+            async for event in self._not_found(filters, language, ranked, flags, candidates, extras, counted):
                 yield event
             return
 
@@ -588,8 +662,10 @@ class ChatService:
         shown = cfg.retrieval.answer_sources
         prompt_sources = sources if shown is None else sources[:shown]
         outcome: _Outcome | None = None
+        # After a count the model describes examples; a total of its own would contradict the count.
+        asked_model = f"{question}{_EXAMPLES_ONLY[language]}" if counted else question
         async with aclosing(
-            self._generate(system_prompt, question, language, prompt_sources, cfg, usage)
+            self._generate(system_prompt, asked_model, language, prompt_sources, cfg, usage)
         ) as steps:
             async for step in steps:
                 if isinstance(step, _Outcome):
@@ -603,8 +679,9 @@ class ChatService:
         # Either the model said the sources are insufficient (FR-GEN-04), or every sentence was removed
         # by the validation: nothing is left to deliver.
         if outcome.insufficient or not outcome.text.strip():
-            async for event in self._refusal(
-                filters, language, ranked, flags, [s.chunk for s in sources], llm_called=True
+            nearest = [s.chunk for s in sources]
+            async for event in self._not_found(
+                filters, language, ranked, flags, nearest, extras, counted, llm_called=True
             ):
                 yield event
             return
@@ -613,7 +690,7 @@ class ChatService:
         cited_numbers = [n for n in find_markers(outcome.text) if n in by_n]
         cited = [by_n[n] for n in cited_numbers]
         others = [s for s in sources if s.n not in cited_numbers]
-        if self._selection is not None:
+        if self._selection is not None and not counted:
             # FR-GEN-06: an answer that shows a selection of many matching records says so. A template
             # sentence added after the validated text: no model, no citation.
             note = await self._selection.note(
@@ -621,6 +698,8 @@ class ChatService:
             )
             if note:
                 yield SseEvent("token", TokenEvent(text=f"{PARAGRAPH}{note}"))
+        if extras.note:
+            yield SseEvent("token", TokenEvent(text=f"{PARAGRAPH}{extras.note}"))
         yield SseEvent(
             "sources",
             SourcesEvent(cited=[_card(s) for s in cited], also_retrieved=[_card(s, False) for s in others]),
@@ -736,6 +815,7 @@ class ChatService:
         flags: list[Flag],
         nearest: list[ScoredChunk],
         llm_called: bool = False,
+        extras: _Extras | None = None,
     ) -> AsyncGenerator[SseEvent, None]:
         """Refusal (FR-GEN-04): text with coverage, then the "No supporting sources found" details.
 
@@ -749,7 +829,14 @@ class ChatService:
             asyncio.to_thread(self._coverage),
         )
         cards = number_sources(near, infos)
-        yield SseEvent("token", TokenEvent(text=refusal_text(language, coverage)))
+        text = refusal_text(language, coverage)
+        if extras is not None:
+            # Why nothing was found, when it is known: a year outside the data, or a filter.
+            reasons = refusal_reasons(extras.asked, filters, extras.overridden, coverage, language)
+            text = " ".join([text, *reasons])
+            if extras.note:
+                text = f"{text}{PARAGRAPH}{extras.note}"
+        yield SseEvent("token", TokenEvent(text=text))
         yield SseEvent(
             "sources",
             SourcesEvent(
@@ -764,3 +851,24 @@ class ChatService:
             ),
         )
         yield SseEvent("done", DoneEvent(answer_type="refusal", flags=flags))
+
+    async def _not_found(
+        self,
+        filters: Filters,
+        language: Language,
+        ranked: RankedContext,
+        flags: list[Flag],
+        nearest: list[ScoredChunk],
+        extras: _Extras,
+        counted: str | None,
+        llm_called: bool = False,
+    ) -> AsyncGenerator[SseEvent, None]:
+        """No relevant sources: a refusal, unless a count was sent (then that is the answer, no citations)."""
+        if not counted:
+            async for event in self._refusal(filters, language, ranked, flags, nearest, llm_called, extras):
+                yield event
+            return
+        if extras.note:
+            yield SseEvent("token", TokenEvent(text=extras.note))
+        yield SseEvent("sources", SourcesEvent())
+        yield SseEvent("done", DoneEvent(answer_type="answer", flags=flags))

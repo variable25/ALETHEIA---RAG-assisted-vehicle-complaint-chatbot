@@ -44,11 +44,28 @@ _MAKE_ALIASES = (
 
 
 def _padded(texts: tuple[str, ...]) -> str:
-    """The texts normalised, short make names written out, with a space at both ends for whole-word search."""
+    """The texts normalised, short make names written out, with a space at both ends for whole-word search.
+
+    Plurals are matched too: "bmws", "Teslas" and "Civics" also add "BMW", "TESLA" and "CIVIC" at the end.
+    A possessive needs nothing extra: "BMW's" is normalised to "BMW S", which already holds "BMW".
+    """
     padded = " " + " ".join(_normalise(t) for t in texts) + " "
     for pattern, name in _MAKE_ALIASES:
         padded = pattern.sub(name, padded)
-    return padded
+    singulars = [w[:-1] for w in padded.split() if len(w) >= 4 and w.endswith("S")]
+    return padded + " ".join(singulars) + " " if singulars else padded
+
+
+def display_name(name: str) -> str:
+    """How a make or model is written for people: "HONDA" -> "Honda", "MERCEDES-BENZ" -> "Mercedes-Benz".
+
+    Short or mixed names stay as they are: "BMW", "KIA", "CR-V", "F-150", "ID.4", "M340I".
+    """
+
+    def part(p: str) -> str:
+        return p.title() if p.isalpha() and len(p) > 3 else p
+
+    return " ".join("-".join(part(p) for p in w.split("-")) for w in name.split())
 
 
 _COMPLAINT_INTENT = re.compile(r"complain|beschwerde", re.IGNORECASE)

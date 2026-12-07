@@ -1263,3 +1263,26 @@ def test_FR_GEN_06_count_selection_counts_distinct_records_of_a_kind_for_make_mo
     )  # display names
     assert repo.count_selection(make, None, None, None, "recall")[2] is None  # no model asked, no model name
     assert repo.count_selection(f"NOPE{sfx}", None, None, None, None)[0] == 0
+
+
+def test_FR_GEN_06_count_facts_counts_recalls_complaints_and_affected_vehicles(
+    corpus: Corpus, repo: ChunkRepository
+) -> None:
+    sfx = corpus.suffix
+    make = f"CNT{sfx}"
+    r1 = corpus.add_record(f"TEST-{sfx}-C1", make, "ALPHA", 2021, extra_vehicles=[(make, "ALPHA", 2022)])
+    r2 = corpus.add_record(f"TEST-{sfx}-C2", make, "BETA", 2021)
+    corpus.add_record(f"TEST-{sfx}-C3", make, "ALPHA", 2021, kind="complaint")
+    corpus.conn.execute("UPDATE records SET potentially_affected = 1000 WHERE id = %s", (r1,))
+    corpus.conn.execute(
+        "UPDATE records SET potentially_affected = 250, report_date = '2022-03-01' WHERE id = %s", (r2,)
+    )
+
+    facts = repo.count_facts(make, None, 2021, 2021, None, None)
+    assert (facts.recalls, facts.complaints, facts.affected) == (2, 1, 1250)  # C1 once, not per vehicle
+    assert facts.make_display == make.title() and facts.model_display is None
+    alpha = repo.count_facts(make, "ALPHA", None, None, None, None)
+    assert (alpha.recalls, alpha.complaints, alpha.model_display) == (1, 1, "Alpha")
+    reported_2022 = repo.count_facts(make, None, None, None, 2022, 2022)  # by report year, not model year
+    assert (reported_2022.recalls, reported_2022.affected) == (1, 250)
+    assert repo.count_facts(f"NOPE{sfx}", None, None, None, None, None)[:3] == (0, 0, 0)

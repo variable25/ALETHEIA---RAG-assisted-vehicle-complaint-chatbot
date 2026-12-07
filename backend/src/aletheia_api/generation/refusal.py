@@ -16,6 +16,7 @@ from collections.abc import Callable
 from aletheia_api.generation.router import Language
 from aletheia_api.repositories.record_repo import CoverageInfo, RecordInfo
 from aletheia_api.retrieval.models import Filters, RetrievalError
+from aletheia_api.retrieval.vehicle import display_name
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +74,9 @@ def _vehicle_label(language: Language, filters: Filters, nearest: list[RecordInf
     if filters.make:
         display = {m.upper(): m for info in nearest for m in info.makes}
         models = {m.upper(): m for info in nearest for m in info.models}
-        make = display.get(filters.make, filters.make.title())
+        make = display.get(filters.make, display_name(filters.make))
         if filters.model:
-            return f"{make} {models.get(filters.model, filters.model.title())}"
+            return f"{make} {models.get(filters.model, display_name(filters.model))}"
         return f"{make} vehicles" if language == "en" else f"{make}-Fahrzeuge"
     for info in nearest:
         if info.makes and info.models:
