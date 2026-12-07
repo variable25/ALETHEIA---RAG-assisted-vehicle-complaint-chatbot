@@ -10,9 +10,13 @@ recalls or complaints. Each question changes only what it names and keeps the re
 * "only complaints"    -> same vehicle and years, complaints
 * "I meant the Civic"  -> model Civic (of the make already in the conversation)
 
-The topic is worked out again from the stored questions on every turn (the rewritten question when there
-is one), so nothing new is stored. When the question as searched misses part of the topic, the missing
-part is added in brackets: "and for 2022? (Honda Civic, model year 2022, recalls)". Search, the vehicle
+The topic is worked out again from the user's own questions on every turn, so nothing new is stored.
+Only the user's words set it: a make or model that appeared only in an answer (the answer to "BMW complaints
+2021" happened to name the 330i) never narrows the topic. The answers only help the rewriter with messages
+that point back at them ("it", "that one", "the second one", "why?").
+
+When the question as searched misses part of the topic, the missing part is added in brackets:
+"and for 2022? (Honda Civic, model year 2022, recalls)". Search, the vehicle
 boost, the selection note and the "understood as" line all read that text.
 
 Pure functions, tested without a model or a database.
@@ -26,7 +30,8 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from aletheia_api.repositories.conversation_repo import Turn
-from aletheia_api.retrieval.vehicle import VehicleCatalog, asked_kind
+from aletheia_api.retrieval.models import Filters
+from aletheia_api.retrieval.vehicle import VehicleCatalog, asked_kind, display_name
 
 Language = Literal["en", "de"]
 
@@ -90,26 +95,42 @@ def merge(previous: Topic, new: Topic) -> Topic:
 
 
 def conversation_topic(turns: Sequence[Turn], catalog: VehicleCatalog | None) -> Topic:
-    """The topic after the earlier turns, oldest first."""
+    """The topic after the earlier turns, oldest first, from the user's own questions only."""
     topic = Topic()
     for turn in turns:
-        topic = merge(topic, topic_of(turn.rewritten or turn.question, catalog, topic.make))
+        topic = merge(topic, topic_of(turn.question, catalog, topic.make))
     return topic
 
 
-def _display(name: str) -> str:
-    """ "HONDA" -> "Honda", "MERCEDES-BENZ" -> "Mercedes-Benz"; "BMW", "CR-V", "F-150" and "ID.4" stay."""
+def with_filters(topic: Topic, filters: Filters | None) -> Topic:
+    """The topic with the filters that apply to this question laid over it (they are what is searched)."""
+    if filters is None:
+        return topic
+    if filters.make:
+        same = topic.make == filters.make
+        topic = replace(topic, make=filters.make, model=filters.model or (topic.model if same else None))
+    if filters.year_from is not None or filters.year_to is not None:
+        topic = replace(topic, year_from=filters.year_from, year_to=filters.year_to)
+    return topic
 
-    def part(p: str) -> str:
-        return p.title() if p.isalpha() and len(p) > 3 else p
 
-    return " ".join("-".join(part(p) for p in w.split("-")) for w in name.split())
+# A follow-up that points back at the previous answer may take its details from that answer.
+_POINTS_BACK = re.compile(
+    r"\b(?:it|its|that|this|those|these|them|they|one|ones|first|second|third|last|latter|former|above|why|"
+    r"es|dies\w*|jene\w*|erste\w*|zweite\w*|dritte\w*|letzte\w*|warum|wieso|weshalb)\b",
+    re.IGNORECASE,
+)
+
+
+def points_back(message: str) -> bool:
+    """True when the message refers to the previous answer ("the second one", "why?", "that recall")."""
+    return _POINTS_BACK.search(message) is not None
 
 
 def describe(topic: Topic, language: Language) -> str:
     """ "Honda Civic, model year 2022, recalls" (empty when the topic is empty)."""
     parts: list[str] = []
-    vehicle = " ".join(_display(p) for p in (topic.make, topic.model) if p)
+    vehicle = " ".join(display_name(p) for p in (topic.make, topic.model) if p)
     if vehicle:
         parts.append(vehicle)
     if topic.year_from is not None:
@@ -130,19 +151,30 @@ _COMPLAINT_WORD = re.compile(r"complain|beschwerde", re.IGNORECASE)
 MAX_REWRITE_WORDS = 40
 
 
-def usable(rewrite: str, asked: str, turns: Sequence[Turn], catalog: VehicleCatalog | None) -> bool:
+def usable(
+    rewrite: str,
+    asked: str,
+    turns: Sequence[Turn],
+    catalog: VehicleCatalog | None,
+    filters: Filters | None = None,
+) -> bool:
     """False when a rewrite contradicts what the conversation and the message say.
 
     The model sometimes keeps the old year next to the new one ("ID.4 2021 ... im 2023"), keeps recalls
-    when the user asked for complaints only, or copies a whole answer sentence. Such a rewrite is
-    dropped and the message as typed is completed from the memory instead.
+    when the user asked for complaints only, copies a whole answer sentence, or narrows "BMW" to the
+    models an answer happened to list ("BMW 330i and M340i"). Such a rewrite is dropped and the message
+    as typed is completed from the memory instead. Details from an answer are fine only when the message
+    points back at it ("the second one").
     """
     if _CITATION.search(rewrite) or len(rewrite.split()) > MAX_REWRITE_WORDS:
         return False
     before = conversation_topic(turns, catalog)
-    wanted = merge(before, topic_of(asked, catalog, before.make))
+    wanted = with_filters(merge(before, topic_of(asked, catalog, before.make)), filters)
     got = topic_of(rewrite, catalog, wanted.make)
-    if got.make is not None and wanted.make is not None and got.make != wanted.make:
+    from_answer_ok = points_back(asked)
+    if got.make is not None and got.make != wanted.make and not (wanted.make is None and from_answer_ok):
+        return False
+    if got.model is not None and got.model != wanted.model and not from_answer_ok:
         return False
     if got.year_from is not None and wanted.year_from is not None:
         if (got.year_from, got.year_to) != (wanted.year_from, wanted.year_to):
@@ -169,17 +201,25 @@ def complete(
     turns: Sequence[Turn],
     catalog: VehicleCatalog | None,
     language: Language,
+    filters: Filters | None = None,
 ) -> str:
     """``question`` (the rewrite, or the message as typed) with the parts of the topic it misses in brackets.
 
     ``asked`` is the message as typed: only it changes the topic, a rewrite may only lose parts of it.
+    ``filters`` (as searched for this question) win over the memory.
     """
     before = conversation_topic(turns, catalog)
     if before.empty:
         return question
-    wanted = merge(before, topic_of(asked, catalog, before.make))
+    wanted = with_filters(merge(before, topic_of(asked, catalog, before.make)), filters)
     gap = missing(topic_of(question, catalog, wanted.make), wanted)
-    if gap.make is None and gap.model is not None:
+    if filters is not None:
+        # what the filters set is searched anyway: only the memory's own parts go in brackets
+        if filters.make:
+            gap = replace(gap, make=None, model=None if filters.model or gap.model is None else gap.model)
+        if filters.year_from is not None or filters.year_to is not None:
+            gap = replace(gap, year_from=None, year_to=None)
+    if gap.make is None and gap.model is not None and not (filters and filters.make):
         # the question names the make already: only the model is added, with its make for clarity
         gap = replace(gap, make=wanted.make)
     text = describe(gap, language)

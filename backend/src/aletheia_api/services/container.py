@@ -149,6 +149,9 @@ def build_resources(settings: Settings) -> Resources:
             spend=SpendGuard(CostRepository(pool.connection), settings.daily_spend_cap_eur),
             selection=SelectionNote(vehicle_catalog, chunks.count_selection),
             vehicles=vehicle_catalog,
+            count_facts=lambda q: chunks.count_facts(
+                q.make, q.model, q.year_from, q.year_to, q.date_from, q.date_to
+            ),
         ),
         "admin_auth": AdminAuth(
             LoginAttemptRepository(pool.connection),
