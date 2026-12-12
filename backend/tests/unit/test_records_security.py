@@ -20,6 +20,7 @@ from aletheia_api.repositories.record_repo import (
     RecordDetail,
 )
 from aletheia_api.services.records import FILTER_TTL_S, RecordsService
+from pydantic import SecretStr
 
 UTC = datetime.UTC
 RETRIEVED = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -318,7 +319,7 @@ async def test_FR_OBS_04_the_llm_check_needs_the_model_server_to_answer(
             async def __aexit__(self, *args: Any) -> None:
                 return None
 
-            async def get(self, url: str) -> httpx.Response:
+            async def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
                 if status is None:
                     raise httpx.ConnectError("refused")
                 return httpx.Response(status)
@@ -329,3 +330,15 @@ async def test_FR_OBS_04_the_llm_check_needs_the_model_server_to_answer(
     for status, expected in ((200, CheckStatus.OK), (500, CheckStatus.FAILED), (None, CheckStatus.FAILED)):
         monkeypatch.setattr(health.httpx, "AsyncClient", fake_client(status))
         assert (await health._llm_check(settings)).status is expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_FR_OBS_04_the_llm_check_asks_the_provider_the_app_uses() -> None:
+    from aletheia_api.services.health import _llm_probe  # pyright: ignore[reportPrivateUsage]
+
+    mistral = Settings(_env_file=None, llm_provider="mistral", mistral_api_key=SecretStr("test-key"))  # type: ignore[call-arg]
+    url, headers = _llm_probe(mistral)
+    assert url.endswith("/v1/models") and "11434" not in url
+    assert headers == {"Authorization": "Bearer test-key"}
+
+    ollama = Settings(_env_file=None, llm_provider="ollama")  # type: ignore[call-arg]
+    assert _llm_probe(ollama) == ("http://localhost:11434/api/tags", {})
