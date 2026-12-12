@@ -1,0 +1,22 @@
+# Log shipping to Grafana Cloud. Optional, runs next to the production stack. From the repository root:
+#   docker compose -f infra/docker-compose.monitoring.yml --env-file .env up -d
+# Loki and Grafana run in the cloud, because they would not fit in the server's 4 GB next to the API.
+name: aletheia-monitoring
+
+services:
+  alloy:
+    image: grafana/alloy:v1.22.1
+    restart: unless-stopped
+    command: run --storage.path=/var/lib/alloy/data /etc/alloy/config.alloy
+    mem_limit: 256m
+    environment:
+      LOKI_URL: ${LOKI_URL:?set LOKI_URL in .env}
+      LOKI_USER: ${LOKI_USER:?set LOKI_USER in .env}
+      LOKI_TOKEN: ${LOKI_TOKEN:?set LOKI_TOKEN in .env}
+    volumes:
+      - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+
+volumes:
+  alloy_data:
