@@ -11,6 +11,7 @@ import asyncio
 import logging
 
 import httpx
+from aletheia_model.providers.mistral import MistralSettings
 from fastapi import FastAPI
 
 from aletheia_api.platform.readiness import (
@@ -39,14 +40,32 @@ async def _config_check(app: FastAPI) -> CheckResult:
     return CheckResult(CheckStatus.OK)
 
 
+def _llm_probe(settings: Settings) -> tuple[str, dict[str, str]]:
+    """URL and headers of a free "are you there?" call to the provider the app is set to use."""
+    if settings.llm_provider == "mistral":
+        key = settings.mistral_api_key.get_secret_value()
+        base_url = MistralSettings().mistral_base_url.rstrip("/")
+        return f"{base_url}/v1/models", {"Authorization": f"Bearer {key}"}
+    return f"{settings.ollama_base_url.rstrip('/')}/api/tags", {}
+
+
 async def _llm_check(settings: Settings) -> CheckResult:
-    """The model server answers: Ollama's tag list in development."""
+    """The configured model server answers: Mistral's or Ollama's model list (no tokens, no cost)."""
+    url, headers = _llm_probe(settings)
+    reason: str
     try:
         async with httpx.AsyncClient(timeout=LLM_CHECK_TIMEOUT_S) as client:
-            response = await client.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags")
-    except httpx.HTTPError:
-        return CheckResult(CheckStatus.FAILED)
-    return CheckResult(CheckStatus.OK if response.status_code == 200 else CheckStatus.FAILED)
+            response = await client.get(url, headers=headers)
+        if response.status_code == 200:
+            return CheckResult(CheckStatus.OK)
+        reason = f"status {response.status_code}"
+    except httpx.HTTPError as exc:
+        reason = type(exc).__name__  # class name only: messages can contain addresses
+    logger.warning(
+        "readiness_check_failed",
+        extra={"check": "llm", "provider": settings.llm_provider, "reason": reason},
+    )
+    return CheckResult(CheckStatus.FAILED)
 
 
 def app_checks(app: FastAPI, settings: Settings) -> ReadinessChecks:

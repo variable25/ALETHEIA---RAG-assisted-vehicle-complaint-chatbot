@@ -1,0 +1,47 @@
+// Sends the logs of every container on this server to Loki in Grafana Cloud.
+// Flow: find the containers -> read their logs -> take "level" out of the JSON -> send.
+
+discovery.docker "all" {
+	host = "unix:///var/run/docker.sock"
+}
+
+// Label each log stream with its compose service: api, web, caddy or db.
+discovery.relabel "named" {
+	targets = discovery.docker.all.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+}
+
+loki.source.docker "containers" {
+	host       = "unix:///var/run/docker.sock"
+	targets    = discovery.relabel.named.output
+	labels     = {app = "aletheia"}
+	forward_to = [loki.process.level.receiver]
+}
+
+// The API writes JSON, so its level (INFO, WARNING, ERROR) becomes a label. Other lines pass unchanged.
+loki.process "level" {
+	stage.json {
+		expressions = {level = "level"}
+	}
+
+	stage.labels {
+		values = {level = "level"}
+	}
+
+	forward_to = [loki.write.cloud.receiver]
+}
+
+loki.write "cloud" {
+	endpoint {
+		url = sys.env("LOKI_URL")
+
+		basic_auth {
+			username = sys.env("LOKI_USER")
+			password = sys.env("LOKI_TOKEN")
+		}
+	}
+}

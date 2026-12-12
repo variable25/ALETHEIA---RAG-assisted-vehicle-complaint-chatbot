@@ -121,6 +121,37 @@ volume; later starts reuse it. When the log shows `retention_done`, the API is r
 3. `/login` → admin. **Configs** shows `hybrid v4` as active.
 4. After a few questions, the Mistral console shows cents.
 
+## Monitoring (optional)
+
+Grafana Alloy reads the logs of all containers and sends them to Grafana Cloud (free plan).
+
+1. Create a Grafana Cloud stack in an **EU region**. On its Loki details page, copy the URL and the user number
+   and create a token that may write logs.
+2. Add to `.env` on the server. The URL must end in `/loki/api/v1/push`:
+
+```bash
+LOKI_URL=https://<your-loki-host>/loki/api/v1/push
+LOKI_USER=<number>
+LOKI_TOKEN=<token>
+```
+
+3. Start it and look for errors:
+
+```bash
+docker compose -f infra/docker-compose.monitoring.yml --env-file .env up -d
+docker compose -f infra/docker-compose.monitoring.yml logs alloy
+```
+
+4. In Grafana → Explore → Loki, these queries are a good start:
+
+```logql
+{service="api"} | json | message="request"
+sum(count_over_time({service="api", level="ERROR"}[5m]))
+```
+
+Alert on ERROR lines, not only on 5xx codes: chat answers are streamed, so a question that fails halfway still
+has status 200. `/api/v1/ready` answers 503 when the database, the config or the language model is unavailable.
+
 ## Sleep and wake
 
 - **Sleep:** portal → VM → **Stop**, and wait for **Stopped (deallocated)**, or
